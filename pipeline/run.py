@@ -150,13 +150,15 @@ def run_simulation(
             personas_path, persona_table, filters, selected_columns, limit
         )
 
-        # Simulate the responses for each persona for each campaign.
-        for campaign in campaigns:
-            instructions = create_instructions(campaign["id"], campaign["questions"])
-            for persona_id, persona in personas.items():
+        # Simulate the responses for each persona, then each campaign, then each question.
+        for persona_id, persona in personas.items():
+            row = responses_by_persona[persona_id]
+            for campaign in campaigns:
+                instructions = create_instructions(
+                    campaign["id"], campaign["questions"]
+                )
                 state = create_state(persona, campaign["description"])
                 simulated_responses = run_inference(model_name, instructions, state)
-                row = responses_by_persona[persona_id]
                 for instruction in instructions:
                     answer = simulated_responses.answers[instruction["question_name"]]
                     value, reason = parse_model_response(model_name, answer)

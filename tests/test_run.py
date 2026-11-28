@@ -295,24 +295,24 @@ class TestRunSimulation:
         ]
         assert [state["persona"] for _, _, state in seen] == [
             "alpha",
-            "gamma",
             "alpha",
+            "gamma",
             "gamma",
         ]
         assert [state["campaign"] for _, _, state in seen] == [
             "Ad A's launch",
-            "Ad A's launch",
             "Second ad",
+            "Ad A's launch",
             "Second ad",
         ]
         assert {model for model, _, _ in seen} == {"jev"}
         assert (
             seen[0][1]
-            == seen[1][1]
+            == seen[2][1]
             == create_instructions(1, campaigns[0]["questions"])
         )
         assert (
-            seen[2][1]
+            seen[1][1]
             == seen[3][1]
             == create_instructions(2, campaigns[1]["questions"])
         )
@@ -320,7 +320,7 @@ class TestRunSimulation:
             "camp_1_ques1",
             "camp_1_ques2",
         ]
-        assert [item["question_column_name"] for item in seen[2][1]] == ["camp_2_ques3"]
+        assert [item["question_column_name"] for item in seen[1][1]] == ["camp_2_ques3"]
         assert campaigns[0]["id"] == 1
         assert campaigns[1]["id"] == 2
 
