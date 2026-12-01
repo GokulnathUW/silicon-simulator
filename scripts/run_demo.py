@@ -20,7 +20,7 @@ if str(SCRIPTS) not in sys.path:
 from load_questions import load_questions
 
 from config import setting, setting_path
-from pipeline.run import run_simulation
+from pipeline.run import prepare_simulation
 
 SELECTED_COLUMNS = {
     "id": "persona_id",
@@ -59,10 +59,10 @@ def reaction_questions(db_path: Path) -> list[dict[str, object]]:
 
 
 def parse_campaigns(db_path: Path) -> list[dict[str, object]]:
-    """Return one campaign per loaded question row.
+    """Return one campaign for each distinct campaign text.
 
     A score row is an advertisement. Its questions are the shared reactions.
-    A noul or choice row is one campaign with one question.
+    Choice and yes/no rows that share a campaign text are one campaign.
     """
     reactions = reaction_questions(db_path)
     with sqlite3.connect(db_path) as conn:
@@ -75,6 +75,7 @@ def parse_campaigns(db_path: Path) -> list[dict[str, object]]:
         ).fetchall()
 
     campaigns: list[dict[str, object]] = []
+    by_text: dict[str, dict[str, object]] = {}
     next_question_id = 1
     ad_number = 0
     for category, campaign, instructions_json, criteria_json in rows:
@@ -86,31 +87,40 @@ def parse_campaigns(db_path: Path) -> list[dict[str, object]]:
                 question["id"] = next_question_id
                 next_question_id += 1
                 questions.append(question)
-            name = f"ad {ad_number}"
-        else:
-            instructions = json.loads(instructions_json)
-            questions = [
+            campaigns.append(
                 {
-                    "id": next_question_id,
-                    "question_name": instructions["question"],
-                    "question_type": category,
-                    "instructions": instructions["question"],
-                    "focus": instructions["focus"],
-                    "criteria": json.loads(criteria_json),
+                    "name": f"ad {ad_number}",
+                    "description": campaign,
                     "is_saved": 0,
+                    "questions": questions,
                 }
-            ]
-            next_question_id += 1
-            name = str(instructions["question"])
+            )
+            continue
 
-        campaigns.append(
-            {
-                "name": name,
+        instructions = json.loads(instructions_json)
+        question = {
+            "id": next_question_id,
+            "question_name": instructions["question"],
+            "question_type": category,
+            "instructions": instructions["question"],
+            "focus": instructions["focus"],
+            "criteria": json.loads(criteria_json),
+            "is_saved": 0,
+        }
+        next_question_id += 1
+        existing = by_text.get(campaign)
+        if existing is None:
+            existing = {
+                "name": str(instructions["question"]),
                 "description": campaign,
                 "is_saved": 0,
-                "questions": questions,
+                "questions": [],
             }
-        )
+            by_text[campaign] = existing
+            campaigns.append(existing)
+        questions = existing["questions"]
+        if isinstance(questions, list):
+            questions.append(question)
     return campaigns
 
 
@@ -152,7 +162,7 @@ def run_demo(questions_db: Path, persona_db: Path, model_name: str) -> None:
     print(f"Reading personas from {persona_db}", flush=True)
     print(f"Writing results to {simulation_db}", flush=True)
     run_started = time.perf_counter()
-    run_simulation(
+    prepare_simulation(
         persona_db,
         simulation_db,
         simulation_name,

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pandas as pd
 
 from eval.runs import SAMPLE_SEED, run_eval, sample_questions
+from pipeline.inference import run_jev_calls
 from tests.helpers import query
 
 
@@ -64,10 +65,8 @@ class TestRunEval:
         )
         answer = SimpleNamespace(choice="high", reason="The tone fits.")
         monkeypatch.setattr(
-            "eval.runs.run_inference",
-            lambda model_name, instructions, state: SimpleNamespace(
-                answers={"q1": answer}
-            ),
+            "eval.runs.run_chatgpt_inference",
+            lambda model_name, jobs: [SimpleNamespace(answers={"q1": answer})],
         )
         monkeypatch.setattr("eval.runs.setting_path", lambda name: tmp_path / "eval.db")
 
@@ -115,3 +114,62 @@ class TestRunEval:
             tmp_path / "eval.db",
             "SELECT persona_id, predicted, reason, probabilities FROM eval_jev_check",
         ) == [("1", 1.0, "Jev does not provide reasons", '{"low": 0.2, "high": 0.8}')]
+
+    def test_typesafe_runs_one_job_per_persona(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """Jev eval puts one persona on the simulation worker queue."""
+        personas = pd.DataFrame(
+            [
+                {"persona_id": "1", "persona": "alpha"},
+                {"persona_id": "2", "persona": "beta"},
+            ]
+        )
+        questions = [
+            {
+                "item_id": "q1",
+                "question_type": "score",
+                "campaign": "Wave",
+                "instructions": "How much do you agree?",
+                "criteria": ["low", "high"],
+            },
+            {
+                "item_id": "q2",
+                "question_type": "score",
+                "campaign": "Wave",
+                "instructions": "How sure are you?",
+                "criteria": ["low", "high"],
+            },
+        ]
+        labels = pd.DataFrame(
+            [
+                {"persona_id": "1", "item_id": "q1", "actual_label": "high"},
+                {"persona_id": "1", "item_id": "q2", "actual_label": "high"},
+                {"persona_id": "2", "item_id": "q1", "actual_label": "low"},
+                {"persona_id": "2", "item_id": "q2", "actual_label": "low"},
+            ]
+        )
+        answer = SimpleNamespace(
+            type="score",
+            score=1.0,
+            probabilities={"low": 0.2, "high": 0.8},
+        )
+        job_counts: list[int] = []
+
+        def spy(calls: list[object]) -> list[object]:
+            pending = list(calls)
+            job_counts.append(len(pending))
+            return run_jev_calls(pending)
+
+        monkeypatch.setattr(
+            "eval.runs.run_inference",
+            lambda model_name, instructions, state: SimpleNamespace(
+                answers={instructions[0]["question_name"]: answer}
+            ),
+        )
+        monkeypatch.setattr("eval.runs.run_jev_calls", spy)
+        monkeypatch.setattr("eval.runs.setting_path", lambda name: tmp_path / "eval.db")
+
+        run_eval(personas, questions, "jev_jobs", "persona", "jev-latest", labels)
+
+        assert job_counts == [2]

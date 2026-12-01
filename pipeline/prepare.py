@@ -1,6 +1,7 @@
 """Prepare the inputs for a simulation."""
 
 import sqlite3
+from collections.abc import Iterator
 from pathlib import Path
 
 import pandas as pd
@@ -8,83 +9,124 @@ import pandas as pd
 from ingest.sqlite import connect, table_exists
 from prompts.system_prompt import SYSTEM_PROMPT
 
+_PERSONA_PAGE_SIZE = 500
 
-def fetch_personas(
+
+def _check_persona_limit(limit: int | None) -> None:
+    """Raise when limit is not a non-negative integer."""
+    if limit is None:
+        return
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+        raise ValueError("limit must be a non-negative integer")
+
+
+def _persona_filters(
+    filters: str | list[dict[str, object]] | None,
+) -> tuple[list[str], list[object]]:
+    """Return the SQL conditions and parameters for the persona filters."""
+    clauses: list[str] = []
+    params: list[object] = []
+    if not filters:
+        return clauses, params
+    for item in filters:
+        column = item["columns"]
+        filter_type = item["type"]
+        values = item["values"]
+        if filter_type == "single_select":
+            value = values[0] if isinstance(values, list) else values
+            clauses.append(f"{column} = ?")
+            params.append(value)
+        elif filter_type == "multi_select":
+            placeholders = ", ".join("?" for _ in values)
+            clauses.append(f"{column} IN ({placeholders})")
+            params.extend(values)
+        elif filter_type == "slider":
+            clauses.append(f"{column} BETWEEN ? AND ?")
+            params.extend(values)
+    return clauses, params
+
+
+def _mappings_from_frame(
+    frame: pd.DataFrame, id_column: str, persona_column: str
+) -> tuple[dict[object, str], dict[object, dict[str, object]]]:
+    """Return persona text and attribute rows keyed by persona id."""
+    renamed = frame.rename(columns={id_column: "persona_id"})
+    personas = {row["persona_id"]: row[persona_column] for _, row in renamed.iterrows()}
+    rows = {
+        row["persona_id"]: row
+        for row in renamed.drop(columns=[persona_column]).to_dict(orient="records")
+    }
+    return personas, rows
+
+
+def iter_persona_pages(
     db_path: str | Path,
     table_name: str,
-    filters: str | list[dict[str, object]],
+    filters: str | list[dict[str, object]] | None,
     selected_columns: dict[str, object],
     limit: int | None = None,
-) -> tuple[dict[object, dict[str, object]], dict[object, dict[str, object]]]:
-    """Return personas keyed by persona id, and a response row for each persona."""
-
-    # Check if table exists
+) -> Iterator[tuple[dict[object, str], dict[object, dict[str, object]]]]:
+    """Yield persona pages ordered by persona id."""
+    _check_persona_limit(limit)
     if not table_exists(db_path, table_name):
         raise ValueError(f"Table {table_name} does not exist")
 
-    # Get the columns we need for the output
     id_column = selected_columns.get("id")
     persona_column = selected_columns.get("persona_column")
     other_columns = selected_columns.get("other_columns")
     if not isinstance(id_column, str) or not isinstance(persona_column, str):
         raise TypeError("selected_columns needs id and persona_column")
 
-    output_columns: list[str] = [id_column, persona_column, *other_columns]
-    output_columns = list(set(output_columns))
-
+    output_columns = list({id_column, persona_column, *other_columns})
     quoted_output = ", ".join(f'"{name}"' for name in output_columns)
-    sql = f'SELECT {quoted_output} FROM "{table_name}"'
-
-    # Apply the filters
-    params: list[object] = []
-    clauses: list[str] = []
-
-    # One condition per filter. The row must satisfy all of them.
-    if filters:
-        for filter in filters:
-            column = filter["columns"]
-            filter_type = filter["type"]
-            values = filter["values"]
-
-            if filter_type == "single_select":
-                value = values
-                if isinstance(values, list):
-                    value = values[0]
-                clauses.append(f"{column} = ?")
-                params.append(value)
-
-            elif filter_type == "multi_select":
-                placeholders = ", ".join("?" for _ in values)
-                clauses.append(f"{column} IN ({placeholders})")
-                params.extend(values)
-
-            elif filter_type == "slider":
-                clauses.append(f"{column} BETWEEN ? AND ?")
-                params.extend(values)
-
-    if clauses:
-        sql = f"{sql} WHERE {' AND '.join(clauses)}"
-
-    sql += f' ORDER BY "{id_column}"'
-
-    # Limit the number of personas returned.
-    if limit:
-        sql += f" LIMIT {limit}"
+    clauses, params = _persona_filters(filters)
+    remaining = limit
+    cursor: object | None = None
 
     with connect(db_path) as conn:
-        personas_df = pd.read_sql_query(sql, conn, params=params)
+        while remaining != 0:
+            page_limit = (
+                _PERSONA_PAGE_SIZE
+                if remaining is None
+                else min(_PERSONA_PAGE_SIZE, remaining)
+            )
+            page_clauses = list(clauses)
+            page_params = list(params)
+            if cursor is not None:
+                page_clauses.append(f'"{id_column}" > ?')
+                page_params.append(cursor)
+            where = f" WHERE {' AND '.join(page_clauses)}" if page_clauses else ""
+            sql = (
+                f'SELECT {quoted_output} FROM "{table_name}"{where} '
+                f'ORDER BY "{id_column}" LIMIT ?'
+            )
+            frame = pd.read_sql_query(sql, conn, params=[*page_params, page_limit])
+            if frame.empty:
+                break
+            cursor = frame.iloc[-1][id_column]
+            if hasattr(cursor, "item"):
+                cursor = cursor.item()
+            yield _mappings_from_frame(frame, id_column, persona_column)
+            if remaining is not None:
+                remaining -= len(frame)
 
-    # persona_id keys both lookups. The response row leaves out the persona text.
-    personas_df = personas_df.rename(columns={id_column: "persona_id"})
-    personas = {
-        row["persona_id"]: row[persona_column] for _, row in personas_df.iterrows()
-    }
 
-    persona_with_columns = {
-        row["persona_id"]: row
-        for row in personas_df.drop(columns=[persona_column]).to_dict(orient="records")
-    }
-    return personas, persona_with_columns
+def fetch_personas(
+    db_path: str | Path,
+    table_name: str,
+    filters: str | list[dict[str, object]] | None,
+    selected_columns: dict[str, object],
+    limit: int | None = None,
+) -> tuple[dict[object, str], dict[object, dict[str, object]]]:
+    """Return personas keyed by persona id, and a response row for each persona."""
+    personas: dict[object, str] = {}
+    rows: dict[object, dict[str, object]] = {}
+    for page_personas, page_rows in iter_persona_pages(
+        db_path, table_name, filters, selected_columns, limit
+    ):
+        personas.update(page_personas)
+        rows.update(page_rows)
+    return personas, rows
 
 
 def prepare_campaign_info(
@@ -155,10 +197,15 @@ def prepare_question_info(
     )
 
 
-def create_state(persona: str, campaign: str) -> dict[str, str]:
+def create_state(
+    persona: str, campaign: str, campaign_id: str | None = None
+) -> dict[str, str]:
     """Return one persona's state for one campaign."""
     # TODO: Add retrieval to enrich persona
-    return {"persona": persona, "campaign": campaign}
+    state = {"persona": persona, "campaign": campaign}
+    if campaign_id is not None:
+        state["campaign_id"] = campaign_id
+    return state
 
 
 def _remove_empty_keys(value: dict[str, object]) -> dict[str, object]:

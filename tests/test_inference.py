@@ -1,17 +1,26 @@
 """Unit tests for model inference."""
 
 import json
-from collections.abc import Iterator
+import threading
+import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future
 from contextlib import contextmanager
 from types import SimpleNamespace
+from typing import Self
 from unittest.mock import MagicMock, patch
 
+import httpx2
 import pytest
 from pydantic import ValidationError
-from typesafe_sdk import Choice, Noul, Score
+from typesafe_sdk import Choice, Noul, Score, TypeSafeRateLimitError
 
 from pipeline import inference
-from pipeline.inference import run_chatgpt_inference, run_inference
+from pipeline.inference import (
+    run_chatgpt_inference,
+    run_inference,
+    run_jev_calls,
+)
 from pipeline.prepare import create_instructions
 from prompts.system_prompt import SYSTEM_PROMPT
 
@@ -265,112 +274,1106 @@ class TestRunInference:
         client.system_one.assert_not_called()
 
 
-def test_chatgpt_inference_calls_once_per_question() -> None:
-    """Each question is one ChatGPT call, and the model is created once."""
-    instructions = [
-        {
-            "question_name": "like",
-            "question_type": "noul",
-            "instructions": {
-                "system_prompt": SYSTEM_PROMPT,
-                "question": "Do you like it?",
-                "inspect": "`campaign`",
-            },
-            "criteria": {"true": "yes", "false": "no"},
-        },
-        {
-            "question_name": "pick",
-            "question_type": "choice",
-            "instructions": {"question": "Which ad?"},
-            "criteria": ["first", "second"],
-        },
-    ]
-    state = {"persona": "alpha", "campaign": "launch"}
-    original = json.loads(json.dumps(instructions))
-    raw = SimpleNamespace(
-        usage_metadata={"input_tokens": 11, "output_tokens": 3},
-        response_metadata={"model_name": "chatgpt-test"},
+def _completed_batch(
+    text: str,
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+) -> SimpleNamespace:
+    """Return a batch the client can treat as already finished."""
+    usage = None
+    if input_tokens is not None or output_tokens is not None:
+        usage = SimpleNamespace(input_tokens=input_tokens, output_tokens=output_tokens)
+    return SimpleNamespace(
+        id="batch_1",
+        status="completed",
+        output_file_id="file_out",
+        error_file_id=None,
+        errors=None,
+        usage=usage,
+        text=text,
     )
-    inference._chatgpt_models.clear()
-    with patch("pipeline.inference.ChatOpenAI") as chat_cls:
-        structured = chat_cls.return_value.with_structured_output.return_value
-        structured.invoke.side_effect = [
-            {
-                "raw": raw,
-                "parsed": inference._Answer(choice="yes", reason="The tone fits."),
-                "parsing_error": None,
+
+
+def _output_line(
+    custom_id: str,
+    choice: str,
+    reason: str,
+    cached_tokens: int | None = None,
+) -> str:
+    """Return one Responses API batch result line."""
+    usage: dict[str, object] = {"input_tokens": 10, "output_tokens": 4}
+    if cached_tokens is not None:
+        usage["input_tokens_details"] = {"cached_tokens": cached_tokens}
+    return json.dumps(
+        {
+            "custom_id": custom_id,
+            "error": None,
+            "response": {
+                "status_code": 200,
+                "body": {
+                    "model": "gpt-test",
+                    "output": [
+                        {
+                            "type": "message",
+                            "content": [
+                                {
+                                    "type": "output_text",
+                                    "text": json.dumps(
+                                        {"choice": choice, "reason": reason}
+                                    ),
+                                }
+                            ],
+                        }
+                    ],
+                    "usage": usage,
+                },
             },
-            {
-                "raw": raw,
-                "parsed": inference._Answer(choice="first", reason="It is familiar."),
-                "parsing_error": None,
-            },
+        }
+    )
+
+
+def test_chatgpt_batch_sends_every_question_together() -> None:
+    """Every persona and question is one Responses API request in a single batch."""
+    jobs = [
+        (
+            [
+                {
+                    "question_name": "like",
+                    "instructions": {"question": "Do you like it?"},
+                    "criteria": {"true": "yes", "false": "no"},
+                }
+            ],
+            {"persona": "alpha", "campaign": "launch"},
+        ),
+        (
+            [
+                {
+                    "question_name": "pick",
+                    "instructions": {"question": "Which ad?"},
+                    "criteria": ["first", "second"],
+                }
+            ],
+            {"persona": "beta", "campaign": "follow up"},
+        ),
+    ]
+    text = "\n".join(
+        [
+            _output_line("1:0", "first", "It is familiar.", 3),
+            _output_line("0:0", "yes", "The tone fits.", 8),
         ]
+    )
+    inference._openai_client = None
+    with patch("pipeline.inference.OpenAI") as client_cls:
+        client = client_cls.return_value
+        client.files.create.return_value = SimpleNamespace(id="file_in")
+        client.batches.create.return_value = _completed_batch(
+            text, input_tokens=17, output_tokens=6
+        )
+        client.files.content.return_value = SimpleNamespace(text=text)
         try:
-            result = run_chatgpt_inference("chatgpt-test", instructions, state)
+            results = run_chatgpt_inference("gpt-test", jobs)
         finally:
-            inference._chatgpt_models.clear()
+            inference._openai_client = None
 
-    assert chat_cls.call_count == 1
-    assert result.model == "chatgpt-test"
-    assert result.usage.input_tokens == 22
-    assert result.usage.output_tokens == 6
-    assert result.answers["like"].choice == "yes"
-    assert result.answers["like"].reason == "The tone fits."
-    assert result.answers["pick"].choice == "first"
-    assert chat_cls.call_args.kwargs == {
-        "model": "chatgpt-test",
-        "use_responses_api": True,
+    payload = client.files.create.call_args.kwargs["file"][1].decode()
+    requests = [json.loads(line) for line in payload.splitlines()]
+    assert [request["custom_id"] for request in requests] == ["0:0", "1:0"]
+    assert {request["url"] for request in requests} == {"/v1/responses"}
+    assert requests[0]["body"]["instructions"].endswith("Persona: alpha")
+    assert "Question: Do you like it?" in requests[0]["body"]["input"]
+    assert "true: yes" in requests[0]["body"]["input"]
+    assert "Options: first\nsecond" in requests[1]["body"]["input"]
+    assert client.batches.create.call_args.kwargs == {
+        "input_file_id": "file_in",
+        "endpoint": "/v1/responses",
+        "completion_window": "24h",
     }
-    schema_call = chat_cls.return_value.with_structured_output.call_args
-    assert schema_call.args == (inference._Answer,)
-    assert schema_call.kwargs == {"include_raw": True}
-    assert structured.invoke.call_count == 2
-    first_system, first_user = structured.invoke.call_args_list[0].args[0]
-    second_system, second_user = structured.invoke.call_args_list[1].args[0]
-    assert first_system.content == second_system.content == SYSTEM_PROMPT
-    assert first_user.content == (
-        "Persona:\nalpha\n\n"
-        "Campaign:\nlaunch\n\n"
-        "Question:\nDo you like it?\n\n"
-        "Options:\ntrue: yes\nfalse: no"
-    )
-    assert second_user.content == (
-        "Persona:\nalpha\n\n"
-        "Campaign:\nlaunch\n\n"
-        "Question:\nWhich ad?\n\n"
-        "Options:\nfirst\nsecond"
-    )
-    assert instructions == original
+    assert results[0].answers["like"].choice == "yes"
+    assert results[0].answers["like"].reason == "The tone fits."
+    assert results[1].answers["pick"].choice == "first"
+    assert results[0].usage.input_tokens == 17
+    assert results[1].usage.output_tokens == 6
+    assert results[1].cached_reads == [3]
+    assert results[0].model == "gpt-test"
+    assert results[0].elapsed == results[1].elapsed
+    assert results[0].elapsed >= 0
 
 
-def test_chatgpt_model_is_reused_for_the_same_name() -> None:
-    """A later persona reuses the model. A different name creates another one."""
-    instructions = [
-        {
-            "question_name": "like",
-            "question_type": "noul",
-            "instructions": {"question": "Do you like it?"},
-            "criteria": {"true": "yes", "false": "no"},
-        }
+def test_chatgpt_batch_waits_until_the_batch_finishes() -> None:
+    """A batch that is still running is retrieved again after a pause."""
+    jobs = [
+        (
+            [
+                {
+                    "question_name": "like",
+                    "instructions": {"question": "Do you like it?"},
+                    "criteria": {"true": "yes", "false": "no"},
+                }
+            ],
+            {"persona": "alpha", "campaign": "launch"},
+        )
     ]
-    state = {"persona": "alpha", "campaign": "launch"}
-    raw = SimpleNamespace(
-        usage_metadata={"input_tokens": 1, "output_tokens": 1},
-        response_metadata={"model_name": "chatgpt-test"},
+    running = SimpleNamespace(
+        id="batch_1",
+        status="in_progress",
+        output_file_id=None,
+        error_file_id=None,
+        errors=None,
     )
-    inference._chatgpt_models.clear()
-    with patch("pipeline.inference.ChatOpenAI") as chat_cls:
-        chat_cls.return_value.with_structured_output.return_value.invoke.return_value = {
-            "raw": raw,
-            "parsed": inference._Answer(choice="yes", reason="Because."),
-            "parsing_error": None,
-        }
+    text = _output_line("0:0", "yes", "Because.")
+    finished = _completed_batch(text)
+    inference._openai_client = None
+    with (
+        patch("pipeline.inference.OpenAI") as client_cls,
+        patch("pipeline.inference.time.sleep") as sleep,
+    ):
+        client = client_cls.return_value
+        client.files.create.return_value = SimpleNamespace(id="file_in")
+        client.batches.create.return_value = running
+        client.batches.retrieve.return_value = finished
+        client.files.content.return_value = SimpleNamespace(text=text)
         try:
-            run_chatgpt_inference("chatgpt-test", instructions, state)
-            run_chatgpt_inference("chatgpt-test", instructions, state)
-            assert chat_cls.call_count == 1
-            run_chatgpt_inference("chatgpt-other", instructions, state)
-            assert chat_cls.call_count == 2
+            results = run_chatgpt_inference("gpt-test", jobs)
         finally:
-            inference._chatgpt_models.clear()
+            inference._openai_client = None
+
+    sleep.assert_called_once_with(5)
+    client.batches.retrieve.assert_called_once_with("batch_1")
+    assert results[0].answers["like"].choice == "yes"
+
+
+def test_finished_batch_is_handed_off_while_another_is_running() -> None:
+    """A finished batch goes to the pool before a running batch is retrieved."""
+    jobs = [
+        (
+            [
+                {
+                    "question_name": name,
+                    "instructions": {"question": name},
+                    "criteria": None,
+                }
+            ],
+            {"persona": "alpha", "campaign": "launch"},
+        )
+        for name in ("one", "two")
+    ]
+    texts = {
+        "file_out_1": _output_line("0:0", "a", "first"),
+        "file_out_2": _output_line("1:0", "b", "second"),
+    }
+    events: list[str] = []
+
+    class _RecordingPool:
+        """Run each handed batch immediately and record the pool size."""
+
+        def __init__(self, max_workers: int) -> None:
+            events.append(f"pool {max_workers}")
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_exc: object) -> bool:
+            return False
+
+        def shutdown(self, wait: bool = True, cancel_futures: bool = False) -> None:
+            return None
+
+        def submit(
+            self,
+            fn: Callable[..., object],
+            client: object,
+            batch: SimpleNamespace,
+        ) -> Future[object]:
+            events.append(f"hand {batch.id}")
+            future: Future[object] = Future()
+            future.set_result(fn(client, batch))
+            return future
+
+    inference._openai_client = None
+    with (
+        patch("pipeline.inference.OpenAI") as client_cls,
+        patch("pipeline.inference._MAX_REQUESTS_PER_BATCH", 1),
+        patch("pipeline.inference.ThreadPoolExecutor", _RecordingPool),
+        patch("pipeline.inference.time.sleep"),
+    ):
+        client = client_cls.return_value
+
+        def create_batch(**_kwargs: object) -> SimpleNamespace:
+            number = client.batches.create.call_count
+            status = "completed" if number == 1 else "in_progress"
+            return SimpleNamespace(
+                id=f"batch_{number}",
+                status=status,
+                output_file_id=f"file_out_{number}",
+                error_file_id=None,
+                errors=None,
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            )
+
+        def retrieve(batch_id: str) -> SimpleNamespace:
+            events.append(f"retrieve {batch_id}")
+            return SimpleNamespace(
+                id=batch_id,
+                status="completed",
+                output_file_id="file_out_2",
+                error_file_id=None,
+                errors=None,
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            )
+
+        client.files.create.side_effect = lambda **_kwargs: SimpleNamespace(
+            id=f"file_in_{client.files.create.call_count}"
+        )
+        client.batches.create.side_effect = create_batch
+        client.batches.retrieve.side_effect = retrieve
+        client.files.content.side_effect = lambda file_id: SimpleNamespace(
+            text=texts[file_id]
+        )
+        try:
+            results = run_chatgpt_inference("gpt-test", jobs)
+        finally:
+            inference._openai_client = None
+
+    assert "pool 4" in events
+    assert events.index("hand batch_1") < events.index("retrieve batch_2")
+    assert results[0].answers["one"].choice == "a"
+    assert results[1].answers["two"].choice == "b"
+
+
+def test_finished_batch_is_parsed_before_later_batches_are_submitted() -> None:
+    """A finished batch is parsed before the next batch is submitted."""
+    jobs = [
+        (
+            [
+                {
+                    "question_name": name,
+                    "instructions": {"question": name},
+                    "criteria": None,
+                }
+            ],
+            {"persona": "alpha", "campaign": "launch"},
+        )
+        for name in ("one", "two")
+    ]
+    texts = {
+        "file_out_1": _output_line("0:0", "a", "first"),
+        "file_out_2": _output_line("1:0", "b", "second"),
+    }
+    events: list[str] = []
+    inference._openai_client = None
+    with (
+        patch("pipeline.inference.OpenAI") as client_cls,
+        patch("pipeline.inference._MAX_REQUESTS_PER_BATCH", 1),
+        patch("pipeline.inference.time.sleep"),
+    ):
+        client = client_cls.return_value
+
+        def create_batch(**kwargs: object) -> SimpleNamespace:
+            number = client.batches.create.call_count
+            events.append(f"create {kwargs['input_file_id']}")
+            status = "completed" if number == 1 else "in_progress"
+            return SimpleNamespace(
+                id=f"batch_{number}",
+                status=status,
+                output_file_id=f"file_out_{number}",
+                error_file_id=None,
+                errors=None,
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            )
+
+        def retrieve(batch_id: str) -> SimpleNamespace:
+            return SimpleNamespace(
+                id=batch_id,
+                status="completed",
+                output_file_id="file_out_2",
+                error_file_id=None,
+                errors=None,
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            )
+
+        client.files.create.side_effect = lambda **_kwargs: SimpleNamespace(
+            id=f"file_in_{client.files.create.call_count}"
+        )
+        client.batches.create.side_effect = create_batch
+        client.batches.retrieve.side_effect = retrieve
+        client.files.content.side_effect = lambda file_id: (
+            events.append(f"parse {file_id}") or SimpleNamespace(text=texts[file_id])
+        )
+        try:
+            results = run_chatgpt_inference("gpt-test", jobs)
+        finally:
+            inference._openai_client = None
+
+    assert events.index("parse file_out_1") < events.index("create file_in_2")
+    assert results[0].answers["one"].choice == "a"
+    assert results[1].answers["two"].choice == "b"
+
+
+def test_chatgpt_batch_failure_raises() -> None:
+    """A failed batch raises and does not read an output file."""
+    jobs = [
+        (
+            [
+                {
+                    "question_name": "like",
+                    "instructions": {"question": "Do you like it?"},
+                    "criteria": None,
+                }
+            ],
+            {"persona": "alpha", "campaign": "launch"},
+        )
+    ]
+    failed = SimpleNamespace(
+        id="batch_1",
+        status="failed",
+        output_file_id=None,
+        error_file_id=None,
+        errors=SimpleNamespace(data=[SimpleNamespace(message="bad file", code=None)]),
+    )
+    inference._openai_client = None
+    with patch("pipeline.inference.OpenAI") as client_cls:
+        client = client_cls.return_value
+        client.files.create.return_value = SimpleNamespace(id="file_in")
+        client.batches.create.return_value = failed
+        try:
+            with pytest.raises(RuntimeError, match="bad file"):
+                run_chatgpt_inference("gpt-test", jobs)
+        finally:
+            inference._openai_client = None
+
+    client.files.content.assert_not_called()
+    client.batches.cancel.assert_not_called()
+
+
+@pytest.mark.parametrize("status", ["failed", "expired", "cancelled"])
+def test_failed_batch_cancels_running_batches_and_raises(status: str) -> None:
+    """The first failure cancels batches still running and is raised immediately."""
+    jobs = [
+        (
+            [
+                {
+                    "question_name": name,
+                    "instructions": {"question": name},
+                    "criteria": None,
+                }
+            ],
+            {"persona": "alpha", "campaign": "launch"},
+        )
+        for name in ("one", "two", "three")
+    ]
+    inference._openai_client = None
+    with (
+        patch("pipeline.inference.OpenAI") as client_cls,
+        patch("pipeline.inference._MAX_REQUESTS_PER_BATCH", 1),
+        patch("pipeline.inference.time.sleep") as sleep,
+    ):
+        client = client_cls.return_value
+
+        def create_batch(**_kwargs: object) -> SimpleNamespace:
+            number = client.batches.create.call_count
+            if number == 1:
+                return SimpleNamespace(
+                    id="batch_1",
+                    status="in_progress",
+                    output_file_id=None,
+                    error_file_id=None,
+                    errors=None,
+                )
+            return SimpleNamespace(
+                id="batch_2",
+                status=status,
+                output_file_id=None,
+                error_file_id=None,
+                errors=SimpleNamespace(
+                    data=[SimpleNamespace(message="bad file", code=None)]
+                ),
+            )
+
+        client.files.create.side_effect = lambda **_kwargs: SimpleNamespace(
+            id=f"file_in_{client.files.create.call_count}"
+        )
+        client.batches.create.side_effect = create_batch
+        try:
+            with pytest.raises(RuntimeError, match="bad file"):
+                run_chatgpt_inference("gpt-test", jobs)
+        finally:
+            inference._openai_client = None
+
+    client.batches.cancel.assert_called_once_with("batch_1")
+    assert client.batches.create.call_count == 2
+    client.batches.retrieve.assert_not_called()
+    client.files.content.assert_not_called()
+    sleep.assert_not_called()
+
+
+def test_chatgpt_batch_with_no_questions_does_not_call_the_api() -> None:
+    """A campaign with no questions does not upload a batch."""
+    inference._openai_client = None
+    with patch("pipeline.inference.OpenAI") as client_cls:
+        try:
+            results = run_chatgpt_inference(
+                "gpt-test", [([], {"persona": "alpha", "campaign": "launch"})]
+            )
+        finally:
+            inference._openai_client = None
+
+    client_cls.assert_not_called()
+    assert results[0].answers == {}
+
+
+def test_chatgpt_requests_past_the_batch_limit_go_in_another_batch() -> None:
+    """A batch holds at most 50,000 requests. The rest go in the next batch."""
+    jobs = [
+        (
+            [
+                {
+                    "question_name": name,
+                    "instructions": {"question": name},
+                    "criteria": None,
+                }
+            ],
+            {"persona": "alpha", "campaign": "launch"},
+        )
+        for name in ("one", "two", "three")
+    ]
+    first_text = "\n".join(
+        [_output_line("0:0", "a", "first"), _output_line("1:0", "b", "second")]
+    )
+    second_text = _output_line("2:0", "c", "third")
+    inference._openai_client = None
+    with (
+        patch("pipeline.inference.OpenAI") as client_cls,
+        patch("pipeline.inference._MAX_REQUESTS_PER_BATCH", 2),
+    ):
+        client = client_cls.return_value
+        client.files.create.side_effect = [
+            SimpleNamespace(id="file_in_1"),
+            SimpleNamespace(id="file_in_2"),
+        ]
+        client.batches.create.side_effect = [
+            SimpleNamespace(
+                id="batch_1",
+                status="completed",
+                output_file_id="file_out_1",
+                error_file_id=None,
+                errors=None,
+                usage=SimpleNamespace(input_tokens=11, output_tokens=4),
+            ),
+            SimpleNamespace(
+                id="batch_2",
+                status="completed",
+                output_file_id="file_out_2",
+                error_file_id=None,
+                errors=None,
+                usage=SimpleNamespace(input_tokens=5, output_tokens=2),
+            ),
+        ]
+        client.files.content.side_effect = lambda file_id: SimpleNamespace(
+            text={"file_out_1": first_text, "file_out_2": second_text}[file_id]
+        )
+        try:
+            results = run_chatgpt_inference("gpt-test", jobs)
+        finally:
+            inference._openai_client = None
+
+    payloads = [
+        call.kwargs["file"][1].decode() for call in client.files.create.call_args_list
+    ]
+    assert [len(payload.splitlines()) for payload in payloads] == [2, 1]
+    assert [
+        call.kwargs["input_file_id"] for call in client.batches.create.call_args_list
+    ] == [
+        "file_in_1",
+        "file_in_2",
+    ]
+    assert results[0].answers["one"].choice == "a"
+    assert results[1].answers["two"].choice == "b"
+    assert results[2].answers["three"].choice == "c"
+    assert results[0].elapsed >= 0
+    assert results[0].usage.input_tokens == 16
+    assert results[0].usage.output_tokens == 6
+
+
+def test_chatgpt_batch_keeps_a_group_together() -> None:
+    """A persona is never split when the next group would pass the request cap."""
+    jobs = [
+        (
+            [
+                {
+                    "question_name": "one",
+                    "instructions": {"question": "one"},
+                    "criteria": None,
+                }
+            ],
+            {"persona": "alpha", "campaign": "launch"},
+        ),
+        (
+            [
+                {
+                    "question_name": "two",
+                    "instructions": {"question": "two"},
+                    "criteria": None,
+                }
+            ],
+            {"persona": "beta", "campaign": "launch"},
+        ),
+        (
+            [
+                {
+                    "question_name": "three",
+                    "instructions": {"question": "three"},
+                    "criteria": None,
+                }
+            ],
+            {"persona": "beta", "campaign": "follow up"},
+        ),
+    ]
+    first_text = _output_line("0:0", "a", "first")
+    second_text = "\n".join(
+        [_output_line("1:0", "b", "second"), _output_line("2:0", "c", "third")]
+    )
+    inference._openai_client = None
+    with (
+        patch("pipeline.inference.OpenAI") as client_cls,
+        patch("pipeline.inference._MAX_REQUESTS_PER_BATCH", 2),
+    ):
+        client = client_cls.return_value
+        client.files.create.side_effect = [
+            SimpleNamespace(id="file_in_1"),
+            SimpleNamespace(id="file_in_2"),
+        ]
+        client.batches.create.side_effect = [
+            SimpleNamespace(
+                id="batch_1",
+                status="completed",
+                output_file_id="file_out_1",
+                error_file_id=None,
+                errors=None,
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            ),
+            SimpleNamespace(
+                id="batch_2",
+                status="completed",
+                output_file_id="file_out_2",
+                error_file_id=None,
+                errors=None,
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            ),
+        ]
+        client.files.content.side_effect = lambda file_id: SimpleNamespace(
+            text={"file_out_1": first_text, "file_out_2": second_text}[file_id]
+        )
+        try:
+            results = run_chatgpt_inference(
+                "gpt-test",
+                jobs,
+                group_ids=["alpha", "beta", "beta"],
+            )
+        finally:
+            inference._openai_client = None
+
+    payloads = [
+        call.kwargs["file"][1].decode() for call in client.files.create.call_args_list
+    ]
+    custom_ids = [
+        [json.loads(line)["custom_id"] for line in payload.splitlines()]
+        for payload in payloads
+    ]
+    assert custom_ids == [["0:0"], ["1:0", "2:0"]]
+    assert results[0].answers["one"].choice == "a"
+    assert results[1].answers["two"].choice == "b"
+    assert results[2].answers["three"].choice == "c"
+
+
+def test_chatgpt_batch_closes_before_the_byte_limit() -> None:
+    """The byte cap closes a batch before the next group is added."""
+    jobs = [
+        (
+            [
+                {
+                    "question_name": "one",
+                    "instructions": {"question": "one"},
+                    "criteria": None,
+                }
+            ],
+            {"persona": "alpha", "campaign": "launch"},
+        ),
+        (
+            [
+                {
+                    "question_name": "two",
+                    "instructions": {"question": "two"},
+                    "criteria": None,
+                }
+            ],
+            {"persona": "beta", "campaign": "launch"},
+        ),
+    ]
+    first_line = json.dumps(
+        inference._build_response_request(
+            "gpt-test",
+            0,
+            0,
+            {"persona": "alpha", "campaign": "launch"},
+            jobs[0][0][0],
+            False,
+            None,
+        )
+    ).encode()
+    first_text = _output_line("0:0", "a", "first")
+    second_text = _output_line("1:0", "b", "second")
+    inference._openai_client = None
+    with (
+        patch("pipeline.inference.OpenAI") as client_cls,
+        patch("pipeline.inference._MAX_BATCH_BYTES", len(first_line)),
+    ):
+        client = client_cls.return_value
+        client.files.create.side_effect = [
+            SimpleNamespace(id="file_in_1"),
+            SimpleNamespace(id="file_in_2"),
+        ]
+        client.batches.create.side_effect = [
+            SimpleNamespace(
+                id="batch_1",
+                status="completed",
+                output_file_id="file_out_1",
+                error_file_id=None,
+                errors=None,
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            ),
+            SimpleNamespace(
+                id="batch_2",
+                status="completed",
+                output_file_id="file_out_2",
+                error_file_id=None,
+                errors=None,
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            ),
+        ]
+        client.files.content.side_effect = lambda file_id: SimpleNamespace(
+            text={"file_out_1": first_text, "file_out_2": second_text}[file_id]
+        )
+        try:
+            results = run_chatgpt_inference("gpt-test", jobs)
+        finally:
+            inference._openai_client = None
+
+    payloads = [
+        call.kwargs["file"][1].decode() for call in client.files.create.call_args_list
+    ]
+    assert [len(payload.splitlines()) for payload in payloads] == [1, 1]
+    assert results[0].answers["one"].choice == "a"
+    assert results[1].answers["two"].choice == "b"
+
+
+def test_closed_batch_is_submitted_before_the_next_payload_is_built() -> None:
+    """A closed batch is uploaded before the next payload is joined."""
+    jobs = [
+        (
+            [
+                {
+                    "question_name": name,
+                    "instructions": {"question": name},
+                    "criteria": None,
+                }
+            ],
+            {"persona": "alpha", "campaign": "launch"},
+        )
+        for name in ("one", "two")
+    ]
+    texts = {
+        "file_out_1": _output_line("0:0", "a", "first"),
+        "file_out_2": _output_line("1:0", "b", "second"),
+    }
+    events: list[str] = []
+    real_payload = inference._batch_payload
+
+    def spy_payload(lines: list[bytes]) -> bytes:
+        events.append("build")
+        return real_payload(lines)
+
+    inference._openai_client = None
+    with (
+        patch("pipeline.inference.OpenAI") as client_cls,
+        patch("pipeline.inference._MAX_REQUESTS_PER_BATCH", 1),
+        patch("pipeline.inference._batch_payload", spy_payload),
+    ):
+        client = client_cls.return_value
+
+        def create_file(**_kwargs: object) -> SimpleNamespace:
+            events.append("upload")
+            file_id = f"file_in_{client.files.create.call_count}"
+            return SimpleNamespace(id=file_id)
+
+        def create_batch(**_kwargs: object) -> SimpleNamespace:
+            number = client.batches.create.call_count
+            return SimpleNamespace(
+                id=f"batch_{number}",
+                status="completed",
+                output_file_id=f"file_out_{number}",
+                error_file_id=None,
+                errors=None,
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            )
+
+        client.files.create.side_effect = create_file
+        client.batches.create.side_effect = create_batch
+        client.files.content.side_effect = lambda file_id: SimpleNamespace(
+            text=texts[file_id]
+        )
+        try:
+            results = run_chatgpt_inference("gpt-test", jobs)
+        finally:
+            inference._openai_client = None
+
+    assert events == ["build", "upload", "build", "upload"]
+    assert results[0].answers["one"].choice == "a"
+    assert results[1].answers["two"].choice == "b"
+
+
+def test_chatgpt_group_larger_than_a_batch_raises() -> None:
+    """A group that cannot fit in an empty batch is rejected before upload."""
+    jobs = [
+        (
+            [
+                {
+                    "question_name": name,
+                    "instructions": {"question": name},
+                    "criteria": None,
+                }
+                for name in ("one", "two", "three")
+            ],
+            {"persona": "alpha", "campaign": "launch"},
+        )
+    ]
+    inference._openai_client = None
+    with (
+        patch("pipeline.inference.OpenAI") as client_cls,
+        patch("pipeline.inference._MAX_REQUESTS_PER_BATCH", 2),
+    ):
+        try:
+            with pytest.raises(ValueError, match="does not fit"):
+                run_chatgpt_inference("gpt-test", jobs)
+        finally:
+            inference._openai_client = None
+
+    client_cls.assert_not_called()
+
+
+def test_later_batches_are_submitted_before_earlier_ones_finish() -> None:
+    """A later batch is created before an earlier batch is retrieved."""
+    jobs = [
+        (
+            [
+                {
+                    "question_name": name,
+                    "instructions": {"question": name},
+                    "criteria": None,
+                }
+            ],
+            {"persona": "alpha", "campaign": "launch"},
+        )
+        for name in ("one", "two")
+    ]
+    texts = {
+        "file_out_1": _output_line("0:0", "a", "first"),
+        "file_out_2": _output_line("1:0", "b", "second"),
+    }
+    events: list[str] = []
+    inference._openai_client = None
+    with (
+        patch("pipeline.inference.OpenAI") as client_cls,
+        patch("pipeline.inference._MAX_REQUESTS_PER_BATCH", 1),
+        patch("pipeline.inference.time.sleep"),
+    ):
+        client = client_cls.return_value
+
+        def create_file(**_kwargs: object) -> SimpleNamespace:
+            file_id = f"file_in_{client.files.create.call_count}"
+            events.append(f"upload {file_id}")
+            return SimpleNamespace(id=file_id)
+
+        def create_batch(**kwargs: object) -> SimpleNamespace:
+            number = client.batches.create.call_count
+            events.append(f"create {kwargs['input_file_id']}")
+            return SimpleNamespace(
+                id=f"batch_{number}",
+                status="in_progress",
+                output_file_id=None,
+                error_file_id=None,
+                errors=None,
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            )
+
+        def retrieve(batch_id: str) -> SimpleNamespace:
+            events.append(f"retrieve {batch_id}")
+            number = batch_id.removeprefix("batch_")
+            return SimpleNamespace(
+                id=batch_id,
+                status="completed",
+                output_file_id=f"file_out_{number}",
+                error_file_id=None,
+                errors=None,
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            )
+
+        client.files.create.side_effect = create_file
+        client.batches.create.side_effect = create_batch
+        client.batches.retrieve.side_effect = retrieve
+        client.files.content.side_effect = lambda file_id: SimpleNamespace(
+            text=texts[file_id]
+        )
+        try:
+            results = run_chatgpt_inference("gpt-test", jobs)
+        finally:
+            inference._openai_client = None
+
+    assert events.index("create file_in_2") < events.index("retrieve batch_1")
+    assert results[0].answers["one"].choice == "a"
+    assert results[1].answers["two"].choice == "b"
+
+
+def _one_question_job() -> list[tuple[list[dict[str, object]], dict[str, str]]]:
+    """Return one persona and one question."""
+    return [
+        (
+            [
+                {
+                    "question_name": "like",
+                    "instructions": {"question": "Do you like it?"},
+                    "criteria": {"true": "yes", "false": "no"},
+                }
+            ],
+            {"persona": "alpha", "campaign": "launch"},
+        )
+    ]
+
+
+def test_explicit_cache_sets_breakpoints_and_no_key() -> None:
+    """Explicit caching marks the stable prefix and does not send a cache key."""
+    text = _output_line("0:0", "yes", "Because.")
+    inference._openai_client = None
+    with patch("pipeline.inference.OpenAI") as client_cls:
+        client = client_cls.return_value
+        client.files.create.return_value = SimpleNamespace(id="file_in")
+        client.batches.create.return_value = _completed_batch(text)
+        client.files.content.return_value = SimpleNamespace(text=text)
+        try:
+            run_chatgpt_inference("gpt-test", _one_question_job(), explicit_cache=True)
+        finally:
+            inference._openai_client = None
+
+    body = json.loads(client.files.create.call_args.kwargs["file"][1].decode())["body"]
+    developer, user = body["input"]
+    assert body["prompt_cache_options"] == {"mode": "explicit"}
+    assert "prompt_cache_key" not in body
+    assert "instructions" not in body
+    assert developer["content"][0] == {
+        "type": "input_text",
+        "text": SYSTEM_PROMPT,
+        "prompt_cache_breakpoint": {"mode": "explicit"},
+    }
+    assert developer["content"][1]["text"] == "Persona: alpha"
+    assert developer["content"][1]["prompt_cache_breakpoint"] == {"mode": "explicit"}
+    assert user["content"][0] == {
+        "type": "input_text",
+        "text": "Campaign: launch",
+        "prompt_cache_breakpoint": {"mode": "explicit"},
+    }
+    assert user["content"][1]["text"] == (
+        "Question: Do you like it?\nOptions: true: yes\nfalse: no"
+    )
+    assert "prompt_cache_breakpoint" not in user["content"][1]
+
+
+def test_explicit_cache_with_key_sends_the_persona_campaign_key() -> None:
+    """An explicit request can also send a persona-campaign cache key."""
+    text = _output_line("0:0", "yes", "Because.")
+    inference._openai_client = None
+    with patch("pipeline.inference.OpenAI") as client_cls:
+        client = client_cls.return_value
+        client.files.create.return_value = SimpleNamespace(id="file_in")
+        client.batches.create.return_value = _completed_batch(text)
+        client.files.content.return_value = SimpleNamespace(text=text)
+        try:
+            run_chatgpt_inference(
+                "gpt-test",
+                _one_question_job(),
+                explicit_cache=True,
+                prompt_cache_keys=["PR_1_CMP_Q1"],
+            )
+        finally:
+            inference._openai_client = None
+
+    body = json.loads(client.files.create.call_args.kwargs["file"][1].decode())["body"]
+    assert body["prompt_cache_key"] == "PR_1_CMP_Q1"
+    assert body["prompt_cache_options"] == {"mode": "explicit"}
+
+
+class TestRunJevCalls:
+    """Tests for the bounded Jev worker pool."""
+
+    def test_empty_calls_return_no_results(self) -> None:
+        """No calls leaves the worker pool idle."""
+        assert run_jev_calls([]) == []
+
+    def test_results_stay_in_call_order(self) -> None:
+        """A later call can finish first without changing result order."""
+        release_first = threading.Event()
+
+        def first() -> str:
+            assert release_first.wait(2)
+            return "first"
+
+        def second() -> str:
+            release_first.set()
+            return "second"
+
+        assert run_jev_calls([first, second]) == ["first", "second"]
+
+    def test_worker_count_caps_calls_in_flight(self) -> None:
+        """No more than the worker count run at the same time."""
+        current = 0
+        peak = 0
+        lock = threading.Lock()
+        full = threading.Event()
+
+        def call() -> None:
+            nonlocal current, peak
+            with lock:
+                current += 1
+                peak = max(peak, current)
+                if current == inference._JEV_WORKERS:
+                    full.set()
+            assert full.wait(2)
+            with lock:
+                current -= 1
+
+        run_jev_calls([call for _ in range(inference._JEV_WORKERS + 3)])
+
+        assert peak == inference._JEV_WORKERS
+
+    def test_earliest_error_is_raised_after_the_other_calls(self) -> None:
+        """A failed call still lets the remaining calls finish."""
+        finished: list[int] = []
+        lock = threading.Lock()
+
+        def call(index: int) -> None:
+            if index == 0:
+                raise RuntimeError("down")
+            with lock:
+                finished.append(index)
+
+        with pytest.raises(RuntimeError, match="down"):
+            run_jev_calls([lambda index=index: call(index) for index in range(3)])
+
+        assert sorted(finished) == [1, 2]
+
+    def test_later_calls_stay_unread_while_the_queue_is_full(self) -> None:
+        """The producer waits instead of pulling every call up front."""
+        pulled = 0
+        lock = threading.Lock()
+        release = threading.Event()
+        total = inference._JEV_WORKERS * 3
+
+        def call() -> None:
+            assert release.wait(2)
+
+        def source() -> Iterator[Callable[[], None]]:
+            nonlocal pulled
+            for _ in range(total):
+                with lock:
+                    pulled += 1
+                yield call
+
+        finished: list[Exception | None] = []
+
+        def run() -> None:
+            try:
+                run_jev_calls(source())
+            except Exception as exc:
+                finished.append(exc)
+                raise
+            else:
+                finished.append(None)
+
+        worker = threading.Thread(target=run)
+        worker.start()
+        stable = 0
+        for _ in range(100):
+            time.sleep(0.01)
+            with lock:
+                current = pulled
+            if current == stable and current > inference._JEV_WORKERS:
+                break
+            stable = current
+        with lock:
+            stalled = pulled
+        assert stalled == inference._JEV_WORKERS * 2 + 1
+        release.set()
+        worker.join(2)
+        assert finished == [None]
+        assert pulled == total
+
+    def test_rate_limit_pauses_until_jev_says_to_retry(self) -> None:
+        """A rate limit waits for Jev's retry time, then the same call runs again."""
+        error = TypeSafeRateLimitError(
+            429, None, httpx2.Headers({"retry-after-ms": "80"})
+        )
+        attempts = 0
+        started: list[float] = []
+
+        def call() -> str:
+            nonlocal attempts
+            started.append(time.monotonic())
+            attempts += 1
+            if attempts == 1:
+                raise error
+            return "ok"
+
+        assert run_jev_calls([call]) == ["ok"]
+        assert attempts == 2
+        assert started[1] - started[0] >= 0.07
+
+    def test_queued_call_waits_out_a_rate_limit(self) -> None:
+        """A call still in the queue does not start until Jev's retry time."""
+        error = TypeSafeRateLimitError(
+            429, None, httpx2.Headers({"retry-after-ms": "150"})
+        )
+        limited_at: list[float] = []
+        other_at: list[float] = []
+
+        def limited() -> str:
+            if not limited_at:
+                limited_at.append(time.monotonic())
+                raise error
+            return "limited"
+
+        def other() -> str:
+            other_at.append(time.monotonic())
+            return "other"
+
+        run_jev_calls([limited, *[other for _ in range(inference._JEV_WORKERS + 2)]])
+
+        assert max(other_at) - limited_at[0] >= 0.13
+
+    def test_missing_retry_time_backs_off_up_to_the_cap(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A rate limit with no retry time doubles the wait, then stops at the cap."""
+        monkeypatch.setattr(inference, "_JEV_BACKOFF_SECONDS", 0.05)
+        monkeypatch.setattr(inference, "_JEV_BACKOFF_MAX_SECONDS", 0.12)
+        error = TypeSafeRateLimitError(429, None, httpx2.Headers())
+        started: list[float] = []
+
+        def call() -> str:
+            started.append(time.monotonic())
+            if len(started) < 4:
+                raise error
+            return "ok"
+
+        assert run_jev_calls([call]) == ["ok"]
+        gaps = [started[index + 1] - started[index] for index in range(3)]
+        assert 0.04 <= gaps[0] < 0.09
+        assert 0.09 <= gaps[1] < 0.15
+        assert 0.11 <= gaps[2] < 0.17

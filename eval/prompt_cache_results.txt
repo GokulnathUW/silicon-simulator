@@ -1,0 +1,55 @@
+implicit
+Stats:
+    1. elapsed_time: 3.1272448279232776
+    2. cached_reads: 926058
+    3. cached_writes: 505487
+Metrics:
+    1. cache_hit_rate: 0.6464876487404403
+    2. latency_p50: 2.8654517914983444
+    3. latency_p95: 4.9573035077002725
+    4. latency_p99: 7.084936360092393
+    5. latency_improvement_elapsed_time: None
+    6. latency_improvement_p50: None
+    7. latency_improvement_p95: None
+    8. latency_improvement_p99: None
+    9. cache_reuse_rate: 1.8320115057360526
+   10. input_cost: 0.6790616500000001
+   11. cost_savings: None
+
+
+explicit
+Stats:
+    1. elapsed_time: 2.7403241043062976
+    2. cached_reads: 1238218
+    3. cached_writes: 144187
+Metrics:
+    1. cache_hit_rate: 0.8644087556590305
+    2. latency_p50: 2.5583749165016343
+    3. latency_p95: 4.351687013957417
+    4. latency_p99: 5.274142528750961
+    5. latency_improvement_elapsed_time: 0.12372575378881483
+    6. latency_improvement_p50: 0.1071652560715878
+    7. latency_improvement_p95: 0.12216651508267355
+    8. latency_improvement_p99: 0.2555836410248035
+    9. cache_reuse_rate: 8.587584178878817
+   10. input_cost: 0.29218465000000005
+   11. cost_savings: 0.5697229404723415
+
+
+explicit-key
+Stats:
+    1. elapsed_time: 3.212740656893341
+    2. cached_reads: 1105924
+    3. cached_writes: 276481
+Metrics:
+    1. cache_hit_rate: 0.7720533772675391
+    2. latency_p50: 3.0703133750066627
+    3. latency_p95: 5.055562927705615
+    4. latency_p99: 6.177990113328266
+    5. latency_improvement_elapsed_time: -0.1723944083273442
+    6. latency_improvement_p50: -0.20010298537677262
+    7. latency_improvement_p95: -0.1617478259559146
+    8. latency_improvement_p99: -0.17137337105513484
+    9. cache_reuse_rate: 4.0
+   10. input_cost: 0.45093745
+   11. cost_savings: -0.5433303905595313

@@ -14,6 +14,7 @@ from pipeline.prepare import (
     create_instructions,
     create_state,
     fetch_personas,
+    iter_persona_pages,
     prepare_campaign_info,
     prepare_question_info,
 )
@@ -97,6 +98,18 @@ class TestFetchPersonas:
 
         assert list(personas) == [1, 2, 3, 4, 5]
         assert list(rows) == [1, 2, 3, 4, 5]
+
+    def test_pages_follow_persona_id(
+        self, people_db: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Pages are ordered by persona id and do not skip or repeat a row."""
+        monkeypatch.setattr("pipeline.prepare._PERSONA_PAGE_SIZE", 2)
+
+        pages = list(
+            iter_persona_pages(people_db, "people", [], selected_columns(), None)
+        )
+
+        assert [list(personas) for personas, _rows in pages] == [[1, 2], [3, 4], [5]]
 
     def test_limit_returns_the_first_rows(self, people_db: Path) -> None:
         """A limit keeps that many rows from the start of the query."""

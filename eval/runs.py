@@ -4,11 +4,10 @@ import re
 from pathlib import Path
 
 import pandas as pd
-from tqdm import tqdm
 
 from config import setting_path
 from ingest.sqlite import connect
-from pipeline.inference import run_inference
+from pipeline.inference import run_chatgpt_inference, run_inference, run_jev_calls
 from pipeline.prepare import create_instructions, create_state, fetch_personas
 from pipeline.run import parse_model_response
 
@@ -68,6 +67,7 @@ def _questions_from_rows(
     question_rows: list[tuple[object, ...]],
 ) -> list[dict[str, object]]:
     questions: list[dict[str, object]] = []
+    campaign_ids: dict[str, int] = {}
     for (
         item_id,
         question_id,
@@ -85,6 +85,8 @@ def _questions_from_rows(
         else:
             campaign = ""
             ask = (question_text or "").strip()
+        if campaign not in campaign_ids:
+            campaign_ids[campaign] = len(campaign_ids) + 1
 
         # Matrix options are score levels. Multiple choice stays a choice.
         if question_type.lower() == "matrix":
@@ -105,6 +107,7 @@ def _questions_from_rows(
                 "sub_id": sub_id,
                 "question_type": model_type,
                 "campaign": campaign,
+                "campaign_id": campaign_ids[campaign],
                 "instructions": ask,
                 "criteria": criteria,
             }
@@ -216,13 +219,15 @@ def run_eval(
         for _, persona in personas.iterrows()
         for question in questions
     ]
-    for persona, question in tqdm(pairs, desc=table_name):
-        persona_id = str(persona["persona_id"])
-        persona_text = str(persona[persona_column])
-        item_id = str(question["item_id"])
 
-        # Prepare input
-        state = create_state(persona_text, str(question["campaign"]))
+    # prepared: [(persona_id, item_id, question, state, instructions), ...]
+    prepared: list[
+        tuple[str, str, dict[str, object], dict[str, str], list[dict[str, object]]]
+    ] = []
+    for persona, question in pairs:
+        persona_id = str(persona["persona_id"])
+        item_id = str(question["item_id"])
+        state = create_state(str(persona[persona_column]), str(question["campaign"]))
         instructions = create_instructions(
             0,
             [
@@ -235,9 +240,35 @@ def run_eval(
                 }
             ],
         )
+        prepared.append((persona_id, item_id, question, state, instructions))
 
-        # Run inference
-        response = run_inference(model_name, instructions, state)
+    if model_name.startswith("gpt"):
+        responses = run_chatgpt_inference(
+            model_name,
+            [(instructions, state) for _, _, _, state, instructions in prepared],
+        )
+    else:
+        # One queued job is one persona. The worker asks that persona's questions.
+        indexes_by_persona: dict[str, list[int]] = {}
+        for index, (persona_id, _, _, _, _) in enumerate(prepared):
+            indexes_by_persona.setdefault(persona_id, []).append(index)
+        responses: list[object] = [None] * len(prepared)
+
+        def answer_persona(indexes: list[int]) -> None:
+            for index in indexes:
+                _, _, _, state, instructions = prepared[index]
+                responses[index] = run_inference(model_name, instructions, state)
+
+        run_jev_calls(
+            [
+                lambda indexes=indexes: answer_persona(indexes)
+                for indexes in indexes_by_persona.values()
+            ]
+        )
+
+    for (persona_id, item_id, question, _state, _instructions), response in zip(
+        prepared, responses, strict=True
+    ):
         answer = response.answers[item_id]
 
         # Process the prediction and its accuracy.
