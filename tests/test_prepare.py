@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from ingest.sqlite import connect
+from ingest_personas.sqlite import connect_sqlite
 from pipeline.prepare import (
     _remove_empty_keys,
     create_instructions,
@@ -42,7 +42,7 @@ def selected_columns(other: list[str] | None = None) -> dict[str, object]:
 
 def insert_campaign(db_path: Path, campaign_id: int, name: str) -> None:
     """Insert one saved campaign."""
-    with connect(db_path) as conn:
+    with connect_sqlite(db_path) as conn:
         conn.execute(
             """
             INSERT INTO campaigns (id, name, description, is_saved)
@@ -54,7 +54,7 @@ def insert_campaign(db_path: Path, campaign_id: int, name: str) -> None:
 
 def insert_question(db_path: Path, question_id: int, name: str) -> None:
     """Insert one saved question."""
-    with connect(db_path) as conn:
+    with connect_sqlite(db_path) as conn:
         conn.execute(
             """
             INSERT INTO questions (
@@ -563,7 +563,7 @@ class TestFetchPersonas:
             fetch_personas(tmp_path, "people", [], selected_columns())
 
     def test_string_path_is_not_accepted(self, people_db: Path) -> None:
-        """table_exists requires a path object."""
+        """check_if_table_exists requires a path object."""
         with pytest.raises(AttributeError, match="is_file"):
             fetch_personas(str(people_db), "people", [], selected_columns())
 
@@ -679,7 +679,7 @@ class TestPrepareCampaignInfo:
 
     def test_empty_input_has_the_campaign_columns(self, simulation_db: Path) -> None:
         """No campaigns still returns a frame with the campaign columns."""
-        with connect(simulation_db) as conn:
+        with connect_sqlite(simulation_db) as conn:
             frame = prepare_campaign_info(conn, [])
 
         assert frame.empty
@@ -692,7 +692,7 @@ class TestPrepareCampaignInfo:
             {"name": "Follow up", "description": "Second", "is_saved": 0},
         ]
 
-        with connect(simulation_db) as conn:
+        with connect_sqlite(simulation_db) as conn:
             frame = prepare_campaign_info(conn, campaigns)
 
         assert frame.to_dict(orient="records") == [
@@ -715,7 +715,7 @@ class TestPrepareCampaignInfo:
         ]
         original = copy.deepcopy(campaigns)
 
-        with connect(simulation_db) as conn:
+        with connect_sqlite(simulation_db) as conn:
             frame = prepare_campaign_info(conn, campaigns)
 
         assert frame.to_dict(orient="records") == [
@@ -737,7 +737,7 @@ class TestPrepareCampaignInfo:
             {"id": 8, "name": "Old", "description": "o", "is_saved": True},
         ]
 
-        with connect(simulation_db) as conn:
+        with connect_sqlite(simulation_db) as conn:
             frame = prepare_campaign_info(conn, campaigns)
 
         assert frame.to_dict(orient="records") == [
@@ -749,7 +749,7 @@ class TestPrepareCampaignInfo:
         """Only the value 1 keeps an existing id."""
         campaigns = [{"name": "Other", "description": "o", "is_saved": 2}]
 
-        with connect(simulation_db) as conn:
+        with connect_sqlite(simulation_db) as conn:
             frame = prepare_campaign_info(conn, campaigns)
 
         assert frame.to_dict(orient="records") == [
@@ -762,7 +762,7 @@ class TestPrepareCampaignInfo:
         """Empty text is stored as given."""
         campaigns = [{"name": "", "description": None, "is_saved": 0}]
 
-        with connect(simulation_db) as conn:
+        with connect_sqlite(simulation_db) as conn:
             frame = prepare_campaign_info(conn, campaigns)
 
         assert frame.to_dict(orient="records") == [
@@ -773,7 +773,7 @@ class TestPrepareCampaignInfo:
         """A saved campaign has to bring its own id."""
         campaigns = [{"name": "Old", "description": "o", "is_saved": 1}]
 
-        with connect(simulation_db) as conn, pytest.raises(KeyError, match="id"):
+        with connect_sqlite(simulation_db) as conn, pytest.raises(KeyError, match="id"):
             prepare_campaign_info(conn, campaigns)
 
     @pytest.mark.parametrize("missing", ["name", "description", "is_saved"])
@@ -782,14 +782,14 @@ class TestPrepareCampaignInfo:
         campaign = {"name": "Launch", "description": "First", "is_saved": 0}
         del campaign[missing]
 
-        with connect(simulation_db) as conn, pytest.raises(KeyError):
+        with connect_sqlite(simulation_db) as conn, pytest.raises(KeyError):
             prepare_campaign_info(conn, [campaign])
 
     def test_missing_campaigns_table_raises(self, tmp_path: Path) -> None:
         """The next id is read from the campaigns table."""
         db_path = tmp_path / "empty.db"
         with (
-            connect(db_path) as conn,
+            connect_sqlite(db_path) as conn,
             pytest.raises(sqlite3.OperationalError, match="campaigns"),
         ):
             prepare_campaign_info(conn, [])
@@ -802,7 +802,7 @@ class TestPrepareQuestionInfo:
         self, simulation_db: Path
     ) -> None:
         """No questions still returns a frame with the question columns."""
-        with connect(simulation_db) as conn:
+        with connect_sqlite(simulation_db) as conn:
             frame = prepare_question_info(conn, [])
 
         assert frame.empty
@@ -820,7 +820,7 @@ class TestPrepareQuestionInfo:
         """A campaign that has an empty question list adds no rows."""
         campaigns = [{"id": 1, "questions": []}, {"id": 2, "questions": []}]
 
-        with connect(simulation_db) as conn:
+        with connect_sqlite(simulation_db) as conn:
             frame = prepare_question_info(conn, campaigns)
 
         assert frame.empty
@@ -866,7 +866,7 @@ class TestPrepareQuestionInfo:
         ]
         original = copy.deepcopy(campaigns)
 
-        with connect(simulation_db) as conn:
+        with connect_sqlite(simulation_db) as conn:
             frame = prepare_question_info(conn, campaigns)
 
         assert frame.to_dict(orient="records") == [
@@ -920,7 +920,7 @@ class TestPrepareQuestionInfo:
             }
         ]
 
-        with connect(simulation_db) as conn, pytest.raises(KeyError, match="id"):
+        with connect_sqlite(simulation_db) as conn, pytest.raises(KeyError, match="id"):
             prepare_question_info(conn, campaigns)
 
     def test_campaign_without_an_id_raises(self, simulation_db: Path) -> None:
@@ -939,12 +939,12 @@ class TestPrepareQuestionInfo:
             }
         ]
 
-        with connect(simulation_db) as conn, pytest.raises(KeyError, match="id"):
+        with connect_sqlite(simulation_db) as conn, pytest.raises(KeyError, match="id"):
             prepare_question_info(conn, campaigns)
 
     def test_campaign_without_questions_raises(self, simulation_db: Path) -> None:
         """Every campaign needs a question list."""
-        with connect(simulation_db) as conn, pytest.raises(KeyError, match="questions"):
+        with connect_sqlite(simulation_db) as conn, pytest.raises(KeyError, match="questions"):
             prepare_question_info(conn, [{"id": 1}])
 
     @pytest.mark.parametrize(
@@ -962,14 +962,14 @@ class TestPrepareQuestionInfo:
         }
         del question[missing]
 
-        with connect(simulation_db) as conn, pytest.raises(KeyError):
+        with connect_sqlite(simulation_db) as conn, pytest.raises(KeyError):
             prepare_question_info(conn, [{"id": 1, "questions": [question]}])
 
     def test_missing_questions_table_raises(self, tmp_path: Path) -> None:
         """The next id is read from the questions table."""
         db_path = tmp_path / "empty.db"
         with (
-            connect(db_path) as conn,
+            connect_sqlite(db_path) as conn,
             pytest.raises(sqlite3.OperationalError, match="questions"),
         ):
             prepare_question_info(conn, [])

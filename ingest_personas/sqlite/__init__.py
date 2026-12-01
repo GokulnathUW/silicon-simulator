@@ -10,12 +10,8 @@ SCHEMA_PATH = Path(__file__).resolve().parents[2] / "sql" / "schema.sql"
 
 
 @contextmanager
-def connect(db_path: str | Path) -> Iterator[sqlite3.Connection]:
-    """Open the database at db_path with foreign keys on.
-
-    Creates the file when it is missing. Commits on success and closes
-    when the caller leaves the with-block.
-    """
+def connect_sqlite(db_path: str | Path) -> Iterator[sqlite3.Connection]:
+    """Open a SQLite connection to the database at db_path with foreign keys on."""
     path = Path(db_path).expanduser().resolve()
     conn = sqlite3.connect(path)
     try:
@@ -50,11 +46,11 @@ def connect_sqlalchemy(db_path: str | Path) -> Iterator[Connection]:
         engine.dispose()
 
 
-def table_exists(db_path: Path, table: str) -> bool:
+def check_if_table_exists(db_path: Path, table: str) -> bool:
     """Return whether table is already in the database file."""
     if not db_path.is_file():
         return False
-    with connect(db_path) as conn:
+    with connect_sqlite(db_path) as conn:
         row = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
             (table,),
@@ -62,14 +58,14 @@ def table_exists(db_path: Path, table: str) -> bool:
     return row is not None
 
 
-def apply_schema(db_path: Path) -> None:
+def create_tables_from_schema(db_path: Path) -> None:
     """Create any missing tables and views."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    with connect(db_path) as conn:
+    with connect_sqlite(db_path) as conn:
         conn.executescript(SCHEMA_PATH.read_text())
 
 
-def write_rows_to_table(
+def insert_to_table(
     db_path: Path,
     table: str,
     columns: tuple[str, ...],
@@ -79,7 +75,7 @@ def write_rows_to_table(
 ) -> None:
     placeholders = ", ".join("?" * len(columns))
     sql = f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({placeholders})"
-    with connect(db_path) as conn:
+    with connect_sqlite(db_path) as conn:
         if replace:
             conn.execute(f"DELETE FROM {table}")
         conn.executemany(sql, rows)

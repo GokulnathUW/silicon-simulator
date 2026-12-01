@@ -9,7 +9,7 @@ from tqdm import tqdm
 
 from config import setting, setting_path
 from eval.runs import collect_personas
-from ingest.sqlite import connect
+from ingest_personas.sqlite import connect_sqlite
 from pipeline.inference import _ChatgptResponse, run_chatgpt_inference
 from pipeline.prepare import create_instructions, create_state
 
@@ -71,7 +71,7 @@ def collect_demo_questions(
     if limit <= 0:
         return []
 
-    with connect(questions_db) as conn:
+    with connect_sqlite(questions_db) as conn:
         question_rows = conn.execute(
             """
             SELECT category, campaign, instructions_json, criteria_json
@@ -149,7 +149,7 @@ def report_cache(
         )
 
     # Get the other columns from the personas table.
-    with connect(persona_db) as conn:
+    with connect_sqlite(persona_db) as conn:
         column_names = [
             str(row[1])
             for row in conn.execute('PRAGMA table_info("personas")').fetchall()

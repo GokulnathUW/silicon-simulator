@@ -15,7 +15,7 @@ from eval.runs import (
     run_eval,
     sample_questions,
 )
-from ingest.sqlite import connect
+from ingest_personas.sqlite import connect_sqlite
 
 REPEATS = 5
 
@@ -30,7 +30,7 @@ def run_repeatability(
     """Score the full persona summary once for each repeat."""
 
     # Get the other columns from the personas table.
-    with connect(persona_db) as conn:
+    with connect_sqlite(persona_db) as conn:
         column_names = [
             str(row[1])
             for row in conn.execute('PRAGMA table_info("personas")').fetchall()

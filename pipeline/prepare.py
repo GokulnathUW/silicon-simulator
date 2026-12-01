@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from ingest.sqlite import connect, table_exists
+from ingest_personas.sqlite import check_if_table_exists, connect_sqlite
 from prompts.system_prompt import SYSTEM_PROMPT
 
 _PERSONA_PAGE_SIZE = 500
@@ -68,7 +68,7 @@ def iter_persona_pages(
 ) -> Iterator[tuple[dict[object, str], dict[object, dict[str, object]]]]:
     """Yield persona pages ordered by persona id."""
     _check_persona_limit(limit)
-    if not table_exists(db_path, table_name):
+    if not check_if_table_exists(db_path, table_name):
         raise ValueError(f"Table {table_name} does not exist")
 
     id_column = selected_columns.get("id")
@@ -83,7 +83,7 @@ def iter_persona_pages(
     remaining = limit
     cursor: object | None = None
 
-    with connect(db_path) as conn:
+    with connect_sqlite(db_path) as conn:
         while remaining != 0:
             page_limit = (
                 _PERSONA_PAGE_SIZE

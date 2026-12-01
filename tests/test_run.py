@@ -14,7 +14,7 @@ import pandas as pd
 import pytest
 import sqlalchemy.exc
 
-from ingest.sqlite import connect
+from ingest_personas.sqlite import connect_sqlite
 from pipeline import inference
 from pipeline.prepare import create_instructions, iter_persona_pages
 from pipeline.run import (
@@ -114,7 +114,7 @@ class TestPersistSimulation:
 
     def test_running_inserts_a_row(self, simulation_db: Path) -> None:
         """A running simulation is inserted with its name and model."""
-        with connect(simulation_db) as conn:
+        with connect_sqlite(simulation_db) as conn:
             persist_simulation(conn, 1, "Launch one", "jev", "running")
 
         assert query(
@@ -129,9 +129,9 @@ class TestPersistSimulation:
         self, simulation_db: Path, status: object
     ) -> None:
         """Anything other than running updates the status and leaves the rest of the row."""
-        with connect(simulation_db) as conn:
+        with connect_sqlite(simulation_db) as conn:
             persist_simulation(conn, 1, "Launch one", "jev", "running")
-        with connect(simulation_db) as conn:
+        with connect_sqlite(simulation_db) as conn:
             persist_simulation(conn, 1, "Renamed", "other-model", status)
 
         assert query(
@@ -141,17 +141,17 @@ class TestPersistSimulation:
 
     def test_update_without_a_row_does_nothing(self, simulation_db: Path) -> None:
         """Updating a missing simulation does not create one."""
-        with connect(simulation_db) as conn:
+        with connect_sqlite(simulation_db) as conn:
             persist_simulation(conn, 99, "Launch one", "jev", "success")
 
         assert query(simulation_db, "SELECT COUNT(*) FROM simulations") == [(0,)]
 
     def test_second_running_insert_is_rejected(self, simulation_db: Path) -> None:
         """A simulation id cannot be inserted twice."""
-        with connect(simulation_db) as conn:
+        with connect_sqlite(simulation_db) as conn:
             persist_simulation(conn, 1, "Launch one", "jev", "running")
 
-        with pytest.raises(sqlite3.IntegrityError), connect(simulation_db) as conn:
+        with pytest.raises(sqlite3.IntegrityError), connect_sqlite(simulation_db) as conn:
             persist_simulation(conn, 1, "Launch one", "jev", "running")
 
         assert query(simulation_db, "SELECT status FROM simulations") == [("running",)]
@@ -982,7 +982,7 @@ class TestRunSimulation:
     ) -> None:
         """Saved rows stay as they are. New rows get the next ids, and answers use the input question id."""
         persona_db = people_db(tmp_path / "personas.db", [(1, "alpha", 30, "West")])
-        with connect(simulation_db) as conn:
+        with connect_sqlite(simulation_db) as conn:
             conn.execute(
                 """
                 INSERT INTO campaigns (id, name, description, is_saved)
@@ -2013,7 +2013,7 @@ class TestRunSimulation:
         persona_db = people_db(tmp_path / "personas.db", [(1, "alpha", 30, "West")])
         simulation_db = tmp_path / "simulations.db"
         apply_simulation_schema(simulation_db)
-        with connect(simulation_db) as conn:
+        with connect_sqlite(simulation_db) as conn:
             conn.execute(
                 """
                 INSERT INTO campaigns (id, name, description, is_saved)

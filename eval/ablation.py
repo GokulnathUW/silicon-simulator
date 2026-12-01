@@ -16,7 +16,7 @@ from eval.runs import (
     run_eval,
     sample_questions,
 )
-from ingest.sqlite import connect
+from ingest_personas.sqlite import connect_sqlite
 
 INTRO = "The following is a description of a person.\n\n"
 DEMOGRAPHIC_HEADING = "The person's demographics are the following"
@@ -92,7 +92,7 @@ def run_ablation(
     """Score the personas under each requested style."""
 
     # Get the other columns from the personas table.
-    with connect(persona_db) as conn:
+    with connect_sqlite(persona_db) as conn:
         column_names = [
             str(row[1])
             for row in conn.execute('PRAGMA table_info("personas")').fetchall()

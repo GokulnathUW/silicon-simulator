@@ -6,7 +6,7 @@ from pathlib import Path
 import pandas as pd
 
 from config import setting_path
-from ingest.sqlite import connect
+from ingest_personas.sqlite import connect_sqlite
 from pipeline.inference import run_chatgpt_inference, run_inference, run_jev_calls
 from pipeline.prepare import create_instructions, create_state, fetch_personas
 from pipeline.run import parse_model_response
@@ -48,7 +48,7 @@ def split_sentences(text: str) -> list[str]:
 
 def collect_questions(db_path: str | Path) -> list[dict[str, object]]:
     """Return the wave 4 multiple-choice and matrix questions."""
-    with connect(db_path) as conn:
+    with connect_sqlite(db_path) as conn:
         question_rows = conn.execute(
             """
             SELECT
@@ -151,7 +151,7 @@ def load_labels(
     if not persona_ids:
         return {}
     placeholders = ", ".join("?" for _ in persona_ids)
-    with connect(db_path) as conn:
+    with connect_sqlite(db_path) as conn:
         answer_rows = conn.execute(
             f"""
             SELECT a.persona_id, a.item_id, a.value_label
@@ -320,7 +320,7 @@ def run_eval(
     accuracy = sum(accuracies) / len(accuracies) if accuracies else None
     eval_path = setting_path("SIMULATION_DB")
     eval_path.parent.mkdir(parents=True, exist_ok=True)
-    with connect(eval_path) as conn:
+    with connect_sqlite(eval_path) as conn:
         # Create the eval tables, and add accuracy when an older eval_runs lacks it.
         conn.executescript(EVAL_TABLES.read_text())
         columns = [row[1] for row in conn.execute("PRAGMA table_info(eval_runs)")]

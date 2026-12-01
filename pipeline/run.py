@@ -9,7 +9,7 @@ from typing import Any
 
 import pandas as pd
 
-from ingest.sqlite import connect, connect_sqlalchemy
+from ingest_personas.sqlite import connect_sqlalchemy, connect_sqlite
 from pipeline.inference import (
     _run_chatgpt_groups,
     run_jev_calls,
@@ -180,7 +180,7 @@ def run_simulation_with_typesafe(
                 row[column] = value
                 row[column + "_reason"] = reason
         # Store this persona before the worker takes another.
-        with write_lock, connect(simulation_path) as conn:
+        with write_lock, connect_sqlite(simulation_path) as conn:
             pd.DataFrame([row]).to_sql(
                 simulation_name, conn, if_exists="append", index=False
             )
@@ -248,14 +248,14 @@ def run_simulation_with_openai(
             ready[row["persona_id"]] = row
         if not ready:
             return
-        with connect(simulation_path) as conn:
+        with connect_sqlite(simulation_path) as conn:
             pd.DataFrame(list(ready.values())).to_sql(
                 simulation_name, conn, if_exists="append", index=False
             )
 
     # Returns only after every submitted batch has been written.
     _run_chatgpt_groups(model_name, groups(), explicit_cache=True, on_batch=write_batch)
-    with connect(simulation_path) as conn:
+    with connect_sqlite(simulation_path) as conn:
         persist_simulation(conn, simulation_id, simulation_name, model_name, "success")
 
 
@@ -291,7 +291,7 @@ def prepare_simulation(
                 simulation_path,
                 simulation_name,
             )
-            with connect(simulation_path) as conn:
+            with connect_sqlite(simulation_path) as conn:
                 persist_simulation(
                     conn, simulation_id, simulation_name, model_name, "success"
                 )
@@ -310,7 +310,7 @@ def prepare_simulation(
             )
 
     except Exception:
-        with connect(simulation_path) as conn:
+        with connect_sqlite(simulation_path) as conn:
             # Mark the simulation failed. Persona rows already stored stay in place.
             persist_simulation(
                 conn, simulation_id, simulation_name, model_name, "failure"
