@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pandas as pd
 
 from eval.runs import SAMPLE_SEED, run_eval, sample_questions
-from pipeline.inference import run_jev_calls
+from simulator.inference import run_jev_calls
 from tests.helpers import query
 
 

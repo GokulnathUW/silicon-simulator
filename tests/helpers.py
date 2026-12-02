@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from ingest_personas.sqlite import connect_sqlite
-from pipeline.run import SIMULATION_TABLES
+from simulator.run import SIMULATION_TABLES
 
 
 def write_table(

@@ -7,7 +7,8 @@ from typing import TypedDict
 
 import streamlit as st
 
-DATA_DIR = Path(__file__).resolve().parents[2] / "data"
+ROOT = Path(__file__).resolve().parents[2]
+DATA_DIR = ROOT / "data"
 # Few distinct values are a discrete choice. More than this is continuous.
 DISCRETE_CARDINALITY_LIMIT = 20
 FILTER_TYPE_LABELS = {
@@ -47,13 +48,16 @@ def save_table() -> None:
 
 
 def clear_filter_state() -> None:
-    """Drop the persona column, filters, and their widget values."""
+    """Drop the column choices, filters, and their widget values."""
     for key in list(st.session_state.keys()):
-        if key.startswith("persona_column"):
+        if key.startswith(("persona_column", "id_column")):
             st.session_state.pop(key, None)
     st.session_state.pop("show_filters", None)
+    st.session_state.pop("persona_limit", None)
+    st.session_state.pop("selected_columns", None)
+    st.session_state.pop("filters", None)
     for key in list(st.session_state.keys()):
-        if key.startswith("filter_"):
+        if key.startswith(("filter_", "result_columns")):
             st.session_state.pop(key, None)
 
 
@@ -113,6 +117,144 @@ def clear_filter_details(row: int) -> None:
         f"filter_max_{row}",
     ):
         st.session_state.pop(key, None)
+
+
+def add_filter_row() -> None:
+    """Append a blank filter row."""
+    row_ids = st.session_state.setdefault("filter_row_ids", [])
+    next_id = st.session_state.get("filter_row_next", 0)
+    row_ids.append(next_id)
+    st.session_state.filter_row_next = next_id + 1
+
+
+def delete_filter_row(row_id: int) -> None:
+    """Remove one filter row and the values entered on it."""
+    row_ids = st.session_state.get("filter_row_ids", [])
+    st.session_state.filter_row_ids = [row for row in row_ids if row != row_id]
+    for name in (
+        "filter_column",
+        "filter_type",
+        "filter_single",
+        "filter_multi",
+        "filter_min",
+        "filter_max",
+        "filter_column_locked",
+        "filter_type_locked",
+        "filter_values_locked",
+    ):
+        st.session_state.pop(f"{name}_{row_id}", None)
+
+
+def package_filter(row_id: int) -> dict[str, object] | None:
+    """Return one filter in the backend shape, or nothing when it is incomplete."""
+    column = st.session_state.get(f"filter_column_{row_id}")
+    filter_type = st.session_state.get(f"filter_type_{row_id}")
+    if not column or not filter_type:
+        return None
+    if filter_type == "single_select":
+        value = st.session_state.get(f"filter_single_{row_id}")
+        if value is None:
+            return None
+        values: object = [value]
+    elif filter_type == "multi_select":
+        values = list(st.session_state.get(f"filter_multi_{row_id}") or [])
+        if not values:
+            return None
+    elif filter_type == "slider":
+        minimum = typed_int(st.session_state.get(f"filter_min_{row_id}"))
+        maximum = typed_int(st.session_state.get(f"filter_max_{row_id}"))
+        if minimum is None or maximum is None:
+            return None
+        values = [minimum, maximum]
+    else:
+        return None
+    return {"columns": column, "type": filter_type, "values": values}
+
+
+def typed_int(value: object) -> int | None:
+    """Return a whole number typed into a live text field."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
+def prepare_live_text(key: str) -> None:
+    """Store a previously saved number as text before a live field reads it."""
+    value = st.session_state.get(key)
+    if isinstance(value, bool):
+        return
+    if isinstance(value, int):
+        st.session_state[key] = str(value)
+
+
+def live_text(
+    label: str,
+    key: str,
+    placeholder: str | None = None,
+    label_visibility: str = "visible",
+) -> None:
+    """Show a text field that stores each keystroke."""
+    prepare_live_text(key)
+    if key not in st.session_state:
+        st.text_input(
+            label,
+            value=None,
+            key=key,
+            live="0ms",
+            placeholder=placeholder,
+            label_visibility=label_visibility,
+        )
+        return
+    st.text_input(
+        label,
+        key=key,
+        live="0ms",
+        placeholder=placeholder,
+        label_visibility=label_visibility,
+    )
+
+
+def persona_limit() -> int | None:
+    """Return the persona cap when it is an integer greater than zero."""
+    number = typed_int(st.session_state.get("persona_limit"))
+    if number is None or number < 1:
+        return None
+    return number
+
+
+def persona_limit_allows_submit() -> bool:
+    """Allow an empty cap, and reject any value that is not above zero."""
+    value = st.session_state.get("persona_limit")
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return True
+    return persona_limit() is not None
+
+
+def submit_study_group(id_key: str, persona_key: str, other_key: str) -> None:
+    """Store the column selection and filters, then fold the persona form."""
+    if not persona_limit_allows_submit():
+        return
+    other_columns = list(st.session_state.get(other_key) or [])
+    st.session_state.selected_columns = {
+        "id": st.session_state[id_key],
+        "persona_column": st.session_state[persona_key],
+        "other_columns": other_columns,
+    }
+    st.session_state.filters = [
+        item
+        for row_id in st.session_state.get("filter_row_ids", [])
+        if (item := package_filter(row_id)) is not None
+    ]
 
 
 def list_databases(data_dir: Path) -> list[str]:
@@ -243,26 +385,18 @@ def show_filter_values(
     if filter_type == "slider":
         minimum, maximum = st.columns(2)
         with minimum:
-            st.number_input(
+            live_text(
                 "Minimum",
-                value=None,
-                step=1,
-                placeholder=None
-                if column["minimum"] is None
-                else str(column["minimum"]),
-                key=f"filter_min_{row}",
-                label_visibility="collapsed",
+                f"filter_min_{row}",
+                None if column["minimum"] is None else str(column["minimum"]),
+                "collapsed",
             )
         with maximum:
-            st.number_input(
+            live_text(
                 "Maximum",
-                value=None,
-                step=1,
-                placeholder=None
-                if column["maximum"] is None
-                else str(column["maximum"]),
-                key=f"filter_max_{row}",
-                label_visibility="collapsed",
+                f"filter_max_{row}",
+                None if column["maximum"] is None else str(column["maximum"]),
+                "collapsed",
             )
         return
 
@@ -290,7 +424,7 @@ def show_filter_table(
     database_name: str,
     table_name: str,
     columns: list[ColumnInfo],
-    persona_column: str,
+    persona_column: str | None,
 ) -> None:
     """Show the filter table and the button that adds a row."""
     st.markdown(
@@ -310,33 +444,46 @@ def show_filter_table(
         """,
         unsafe_allow_html=True,
     )
-    if st.button("\u200b", icon=":material/add:", key="add_filter", width="stretch"):
-        st.session_state.filter_rows += 1
+    st.button(
+        "\u200b",
+        icon=":material/add:",
+        key="add_filter",
+        width="stretch",
+        on_click=add_filter_row,
+    )
 
     filter_columns = [
         column["name"] for column in columns if column["name"] != persona_column
     ]
     columns_by_name = {column["name"]: column for column in columns}
-    header = st.columns([2, 2, 3])
+    header = st.columns([2, 2, 3, 0.4], vertical_alignment="bottom")
     header[0].write("Filter column")
     header[1].write("Filter type")
     header[2].write("Values")
+    row_ids = st.session_state.get("filter_row_ids", [])
 
-    for row in range(st.session_state.filter_rows):
+    for row in row_ids:
         taken = {
             st.session_state.get(f"filter_column_{other}")
-            for other in range(st.session_state.filter_rows)
+            for other in row_ids
             if other != row
         }
         available_columns = [name for name in filter_columns if name not in taken]
-        filter_column, filter_type, values = st.columns([2, 2, 3])
+        column_key = f"filter_column_{row}"
+        current_column = st.session_state.get(column_key)
+        if current_column is not None and current_column not in available_columns:
+            st.session_state.pop(column_key, None)
+            clear_filter_details(row)
+        filter_column, filter_type, values, remove = st.columns(
+            [2, 2, 3, 0.4], vertical_alignment="bottom"
+        )
         with filter_column:
             if available_columns:
                 chosen_column = st.selectbox(
                     "Filter column",
                     available_columns,
                     index=None,
-                    key=f"filter_column_{row}",
+                    key=column_key,
                     on_change=clear_filter_details,
                     args=(row,),
                     label_visibility="collapsed",
@@ -390,6 +537,14 @@ def show_filter_table(
                     key=f"filter_values_locked_{row}",
                     label_visibility="collapsed",
                 )
+        with remove:
+            st.button(
+                "\u200b",
+                icon=":material/delete:",
+                key=f"delete_filter_{row}",
+                on_click=delete_filter_row,
+                args=(row,),
+            )
 
 
 saved_name = st.session_state.get("saved_simulation_name", "")
@@ -456,15 +611,52 @@ if saved_name:
                     "table_edit",
                     replace_table,
                 )
-                columns = load_columns(saved_database, saved_table)
-                persona_column = st.selectbox(
-                    "Which column pertains to personas?",
-                    [column["name"] for column in columns],
-                    index=None,
-                    key=f"persona_column_{saved_database}_{saved_table}",
-                    placeholder="Select a column",
-                )
-                if persona_column:
+                selected_columns = st.session_state.get("selected_columns")
+                if selected_columns:
+                    with st.container(border=True, width="content"):
+                        st.text(f"ID: {selected_columns['id']}")
+                        st.text(f"Persona: {selected_columns['persona_column']}")
+                else:
+                    columns = load_columns(saved_database, saved_table)
+                    column_names = [column["name"] for column in columns]
+                    id_key = f"id_column_{saved_database}_{saved_table}"
+                    persona_key = f"persona_column_{saved_database}_{saved_table}"
+                    other_key = f"result_columns_{saved_database}_{saved_table}"
+                    st.write("Provide more information")
+                    id_box, persona_box = st.columns(2, vertical_alignment="bottom")
+                    with id_box:
+                        id_column = st.selectbox(
+                            "ID column",
+                            column_names,
+                            index=None,
+                            key=id_key,
+                            placeholder="Select a column",
+                        )
+                    with persona_box:
+                        persona_column = st.selectbox(
+                            "Persona column",
+                            column_names,
+                            index=None,
+                            key=persona_key,
+                            placeholder="Select a column",
+                        )
+                    other_options = [
+                        name
+                        for name in column_names
+                        if name not in {id_column, persona_column}
+                    ]
+                    if other_key in st.session_state:
+                        st.session_state[other_key] = [
+                            name
+                            for name in st.session_state[other_key]
+                            if name in other_options
+                        ]
+                    st.multiselect(
+                        "Select other columns you would like to see in the results",
+                        other_options,
+                        key=other_key,
+                        help="This will help analyse results",
+                    )
                     filters_open = st.session_state.get("show_filters", False)
                     if not filters_open and st.button(
                         "Apply filters",
@@ -472,12 +664,36 @@ if saved_name:
                         key="apply_filters",
                     ):
                         st.session_state.show_filters = True
-                        st.session_state.filter_rows = 1
+                        st.session_state.filter_row_ids = [0]
+                        st.session_state.filter_row_next = 1
                         st.rerun()
                     if filters_open:
                         show_filter_table(
                             saved_database, saved_table, columns, persona_column
                         )
+                    live_text(
+                        "If you want a smaller run, limit max personas:",
+                        "persona_limit",
+                    )
+                    row_ids = (
+                        st.session_state.get("filter_row_ids", [])
+                        if filters_open
+                        else []
+                    )
+                    ready = (
+                        bool(id_column and persona_column)
+                        and persona_limit_allows_submit()
+                        and all(
+                            package_filter(row_id) is not None for row_id in row_ids
+                        )
+                    )
+                    st.button(
+                        "Submit",
+                        key="submit_study_group",
+                        disabled=not ready,
+                        on_click=submit_study_group,
+                        args=(id_key, persona_key, other_key),
+                    )
             elif tables:
                 st.selectbox(
                     "Choose Your Table",

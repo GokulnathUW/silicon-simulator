@@ -15,14 +15,14 @@ import pytest
 from pydantic import ValidationError
 from typesafe_sdk import Choice, Noul, Score, TypeSafeRateLimitError
 
-from pipeline import inference
-from pipeline.inference import (
+from prompts.system_prompt import SYSTEM_PROMPT
+from simulator import inference
+from simulator.inference import (
     run_chatgpt_inference,
     run_inference,
     run_jev_calls,
 )
-from pipeline.prepare import create_instructions
-from prompts.system_prompt import SYSTEM_PROMPT
+from simulator.prepare_inputs import create_instructions
 
 
 def instruction(
@@ -47,7 +47,7 @@ def instruction(
 def patched_client(response: object) -> Iterator[MagicMock]:
     """Patch the shared client and yield the client used for the call."""
     inference._client = None
-    with patch("pipeline.inference.TypeSafeClient") as client_cls:
+    with patch("simulator.inference.TypeSafeClient") as client_cls:
         client = client_cls.return_value
         client.system_one.return_value = response
         try:
@@ -363,7 +363,7 @@ def test_chatgpt_batch_sends_every_question_together() -> None:
         ]
     )
     inference._openai_client = None
-    with patch("pipeline.inference.OpenAI") as client_cls:
+    with patch("simulator.inference.OpenAI") as client_cls:
         client = client_cls.return_value
         client.files.create.return_value = SimpleNamespace(id="file_in")
         client.batches.create.return_value = _completed_batch(
@@ -424,8 +424,8 @@ def test_chatgpt_batch_waits_until_the_batch_finishes() -> None:
     finished = _completed_batch(text)
     inference._openai_client = None
     with (
-        patch("pipeline.inference.OpenAI") as client_cls,
-        patch("pipeline.inference.time.sleep") as sleep,
+        patch("simulator.inference.OpenAI") as client_cls,
+        patch("simulator.inference.time.sleep") as sleep,
     ):
         client = client_cls.return_value
         client.files.create.return_value = SimpleNamespace(id="file_in")
@@ -491,10 +491,10 @@ def test_finished_batch_is_handed_off_while_another_is_running() -> None:
 
     inference._openai_client = None
     with (
-        patch("pipeline.inference.OpenAI") as client_cls,
-        patch("pipeline.inference._MAX_REQUESTS_PER_BATCH", 1),
-        patch("pipeline.inference.ThreadPoolExecutor", _RecordingPool),
-        patch("pipeline.inference.time.sleep"),
+        patch("simulator.inference.OpenAI") as client_cls,
+        patch("simulator.inference._MAX_REQUESTS_PER_BATCH", 1),
+        patch("simulator.inference.ThreadPoolExecutor", _RecordingPool),
+        patch("simulator.inference.time.sleep"),
     ):
         client = client_cls.return_value
 
@@ -562,9 +562,9 @@ def test_finished_batch_is_parsed_before_later_batches_are_submitted() -> None:
     events: list[str] = []
     inference._openai_client = None
     with (
-        patch("pipeline.inference.OpenAI") as client_cls,
-        patch("pipeline.inference._MAX_REQUESTS_PER_BATCH", 1),
-        patch("pipeline.inference.time.sleep"),
+        patch("simulator.inference.OpenAI") as client_cls,
+        patch("simulator.inference._MAX_REQUESTS_PER_BATCH", 1),
+        patch("simulator.inference.time.sleep"),
     ):
         client = client_cls.return_value
 
@@ -631,7 +631,7 @@ def test_chatgpt_batch_failure_raises() -> None:
         errors=SimpleNamespace(data=[SimpleNamespace(message="bad file", code=None)]),
     )
     inference._openai_client = None
-    with patch("pipeline.inference.OpenAI") as client_cls:
+    with patch("simulator.inference.OpenAI") as client_cls:
         client = client_cls.return_value
         client.files.create.return_value = SimpleNamespace(id="file_in")
         client.batches.create.return_value = failed
@@ -663,9 +663,9 @@ def test_failed_batch_cancels_running_batches_and_raises(status: str) -> None:
     ]
     inference._openai_client = None
     with (
-        patch("pipeline.inference.OpenAI") as client_cls,
-        patch("pipeline.inference._MAX_REQUESTS_PER_BATCH", 1),
-        patch("pipeline.inference.time.sleep") as sleep,
+        patch("simulator.inference.OpenAI") as client_cls,
+        patch("simulator.inference._MAX_REQUESTS_PER_BATCH", 1),
+        patch("simulator.inference.time.sleep") as sleep,
     ):
         client = client_cls.return_value
 
@@ -709,7 +709,7 @@ def test_failed_batch_cancels_running_batches_and_raises(status: str) -> None:
 def test_chatgpt_batch_with_no_questions_does_not_call_the_api() -> None:
     """A campaign with no questions does not upload a batch."""
     inference._openai_client = None
-    with patch("pipeline.inference.OpenAI") as client_cls:
+    with patch("simulator.inference.OpenAI") as client_cls:
         try:
             results = run_chatgpt_inference(
                 "gpt-test", [([], {"persona": "alpha", "campaign": "launch"})]
@@ -742,8 +742,8 @@ def test_chatgpt_requests_past_the_batch_limit_go_in_another_batch() -> None:
     second_text = _output_line("2:0", "c", "third")
     inference._openai_client = None
     with (
-        patch("pipeline.inference.OpenAI") as client_cls,
-        patch("pipeline.inference._MAX_REQUESTS_PER_BATCH", 2),
+        patch("simulator.inference.OpenAI") as client_cls,
+        patch("simulator.inference._MAX_REQUESTS_PER_BATCH", 2),
     ):
         client = client_cls.return_value
         client.files.create.side_effect = [
@@ -834,8 +834,8 @@ def test_chatgpt_batch_keeps_a_group_together() -> None:
     )
     inference._openai_client = None
     with (
-        patch("pipeline.inference.OpenAI") as client_cls,
-        patch("pipeline.inference._MAX_REQUESTS_PER_BATCH", 2),
+        patch("simulator.inference.OpenAI") as client_cls,
+        patch("simulator.inference._MAX_REQUESTS_PER_BATCH", 2),
     ):
         client = client_cls.return_value
         client.files.create.side_effect = [
@@ -924,8 +924,8 @@ def test_chatgpt_batch_closes_before_the_byte_limit() -> None:
     second_text = _output_line("1:0", "b", "second")
     inference._openai_client = None
     with (
-        patch("pipeline.inference.OpenAI") as client_cls,
-        patch("pipeline.inference._MAX_BATCH_BYTES", len(first_line)),
+        patch("simulator.inference.OpenAI") as client_cls,
+        patch("simulator.inference._MAX_BATCH_BYTES", len(first_line)),
     ):
         client = client_cls.return_value
         client.files.create.side_effect = [
@@ -994,9 +994,9 @@ def test_closed_batch_is_submitted_before_the_next_payload_is_built() -> None:
 
     inference._openai_client = None
     with (
-        patch("pipeline.inference.OpenAI") as client_cls,
-        patch("pipeline.inference._MAX_REQUESTS_PER_BATCH", 1),
-        patch("pipeline.inference._batch_payload", spy_payload),
+        patch("simulator.inference.OpenAI") as client_cls,
+        patch("simulator.inference._MAX_REQUESTS_PER_BATCH", 1),
+        patch("simulator.inference._batch_payload", spy_payload),
     ):
         client = client_cls.return_value
 
@@ -1048,8 +1048,8 @@ def test_chatgpt_group_larger_than_a_batch_raises() -> None:
     ]
     inference._openai_client = None
     with (
-        patch("pipeline.inference.OpenAI") as client_cls,
-        patch("pipeline.inference._MAX_REQUESTS_PER_BATCH", 2),
+        patch("simulator.inference.OpenAI") as client_cls,
+        patch("simulator.inference._MAX_REQUESTS_PER_BATCH", 2),
     ):
         try:
             with pytest.raises(ValueError, match="does not fit"):
@@ -1082,9 +1082,9 @@ def test_later_batches_are_submitted_before_earlier_ones_finish() -> None:
     events: list[str] = []
     inference._openai_client = None
     with (
-        patch("pipeline.inference.OpenAI") as client_cls,
-        patch("pipeline.inference._MAX_REQUESTS_PER_BATCH", 1),
-        patch("pipeline.inference.time.sleep"),
+        patch("simulator.inference.OpenAI") as client_cls,
+        patch("simulator.inference._MAX_REQUESTS_PER_BATCH", 1),
+        patch("simulator.inference.time.sleep"),
     ):
         client = client_cls.return_value
 
@@ -1153,7 +1153,7 @@ def test_explicit_cache_sets_breakpoints_and_no_key() -> None:
     """Explicit caching marks the stable prefix and does not send a cache key."""
     text = _output_line("0:0", "yes", "Because.")
     inference._openai_client = None
-    with patch("pipeline.inference.OpenAI") as client_cls:
+    with patch("simulator.inference.OpenAI") as client_cls:
         client = client_cls.return_value
         client.files.create.return_value = SimpleNamespace(id="file_in")
         client.batches.create.return_value = _completed_batch(text)
@@ -1190,7 +1190,7 @@ def test_explicit_cache_with_key_sends_the_persona_campaign_key() -> None:
     """An explicit request can also send a persona-campaign cache key."""
     text = _output_line("0:0", "yes", "Because.")
     inference._openai_client = None
-    with patch("pipeline.inference.OpenAI") as client_cls:
+    with patch("simulator.inference.OpenAI") as client_cls:
         client = client_cls.return_value
         client.files.create.return_value = SimpleNamespace(id="file_in")
         client.batches.create.return_value = _completed_batch(text)
