@@ -9,16 +9,13 @@ import pandas as pd
 import pytest
 
 from ingest_personas.sqlite import connect_sqlite
-from pipeline.prepare import (
+from prompts.system_prompt import SYSTEM_PROMPT
+from simulator.model_inputs import (
     _remove_empty_keys,
     create_instructions,
     create_state,
-    fetch_personas,
-    iter_persona_pages,
-    prepare_campaign_info,
-    prepare_question_info,
 )
-from prompts.system_prompt import SYSTEM_PROMPT
+from simulator.user_inputs import fetch_personas, prepare_campaign_info, prepare_question_info
 from tests.helpers import query, write_table
 
 PEOPLE_COLUMNS = ["persona_id", "persona_summary", "age", "region"]
@@ -98,18 +95,6 @@ class TestFetchPersonas:
 
         assert list(personas) == [1, 2, 3, 4, 5]
         assert list(rows) == [1, 2, 3, 4, 5]
-
-    def test_pages_follow_persona_id(
-        self, people_db: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Pages are ordered by persona id and do not skip or repeat a row."""
-        monkeypatch.setattr("pipeline.prepare._PERSONA_PAGE_SIZE", 2)
-
-        pages = list(
-            iter_persona_pages(people_db, "people", [], selected_columns(), None)
-        )
-
-        assert [list(personas) for personas, _rows in pages] == [[1, 2], [3, 4], [5]]
 
     def test_limit_returns_the_first_rows(self, people_db: Path) -> None:
         """A limit keeps that many rows from the start of the query."""
@@ -944,7 +929,10 @@ class TestPrepareQuestionInfo:
 
     def test_campaign_without_questions_raises(self, simulation_db: Path) -> None:
         """Every campaign needs a question list."""
-        with connect_sqlite(simulation_db) as conn, pytest.raises(KeyError, match="questions"):
+        with (
+            connect_sqlite(simulation_db) as conn,
+            pytest.raises(KeyError, match="questions"),
+        ):
             prepare_question_info(conn, [{"id": 1}])
 
     @pytest.mark.parametrize(

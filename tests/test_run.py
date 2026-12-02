@@ -4,7 +4,7 @@ import json
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,9 +15,9 @@ import pytest
 import sqlalchemy.exc
 
 from ingest_personas.sqlite import connect_sqlite
-from pipeline import inference
-from pipeline.prepare import create_instructions, iter_persona_pages
-from pipeline.run import (
+from simulator import inference
+from simulator.model_inputs import create_instructions
+from simulator.run import (
     parse_model_response,
     parse_typesafe_response,
     persist_simulation,
@@ -151,7 +151,10 @@ class TestPersistSimulation:
         with connect_sqlite(simulation_db) as conn:
             persist_simulation(conn, 1, "Launch one", "jev", "running")
 
-        with pytest.raises(sqlite3.IntegrityError), connect_sqlite(simulation_db) as conn:
+        with (
+            pytest.raises(sqlite3.IntegrityError),
+            connect_sqlite(simulation_db) as conn,
+        ):
             persist_simulation(conn, 1, "Launch one", "jev", "running")
 
         assert query(simulation_db, "SELECT status FROM simulations") == [("running",)]
@@ -207,7 +210,7 @@ class TestRunSimulation:
             errors=None,
         )
         inference._openai_client = None
-        with patch("pipeline.inference.OpenAI") as client_cls:
+        with patch("simulator.inference.OpenAI") as client_cls:
             client = client_cls.return_value
             client.files.create.return_value = SimpleNamespace(id="file_in")
             client.batches.create.return_value = batch
@@ -241,10 +244,10 @@ class TestRunSimulation:
             "SELECT persona_id, camp_1_ques1, camp_1_ques1_reason FROM launch",
         ) == [(1, "yes", "The tone fits.")]
 
-    def test_page_boundary_does_not_close_a_batch(
+    def test_batch_closes_at_the_request_cap(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A short page stays in the open batch until the next page fills it."""
+        """A batch stays open until the next persona would exceed the request cap."""
         persona_db = people_db(
             tmp_path / "personas.db",
             [
@@ -261,8 +264,7 @@ class TestRunSimulation:
             "is_saved": 0,
             "questions": [noul_question(1)],
         }
-        monkeypatch.setattr("pipeline.prepare._PERSONA_PAGE_SIZE", 2)
-        monkeypatch.setattr("pipeline.inference._MAX_REQUESTS_PER_BATCH", 3)
+        monkeypatch.setattr("simulator.inference._MAX_REQUESTS_PER_BATCH", 3)
 
         def output_line(custom_id: str, choice: str) -> str:
             return json.dumps(
@@ -303,7 +305,7 @@ class TestRunSimulation:
             "file_out_2": output_line("3:0", "d"),
         }
         inference._openai_client = None
-        with patch("pipeline.inference.OpenAI") as client_cls:
+        with patch("simulator.inference.OpenAI") as client_cls:
             client = client_cls.return_value
 
             def create_batch(**_kwargs: object) -> SimpleNamespace:
@@ -367,7 +369,7 @@ class TestRunSimulation:
             "is_saved": 0,
             "questions": [noul_question(1)],
         }
-        monkeypatch.setattr("pipeline.inference._MAX_REQUESTS_PER_BATCH", 1)
+        monkeypatch.setattr("simulator.inference._MAX_REQUESTS_PER_BATCH", 1)
         seen: list[tuple[object, ...]] = []
         status_after_write: list[str] = []
         original_to_sql = pd.DataFrame.to_sql
@@ -436,10 +438,10 @@ class TestRunSimulation:
 
         inference._openai_client = None
         with (
-            patch("pipeline.inference.OpenAI") as client_cls,
-            patch("pipeline.inference.ThreadPoolExecutor", _InlinePool),
-            patch("pipeline.inference.time.sleep"),
-            patch("pipeline.run.pd.DataFrame.to_sql", record_write),
+            patch("simulator.inference.OpenAI") as client_cls,
+            patch("simulator.inference.ThreadPoolExecutor", _InlinePool),
+            patch("simulator.inference.time.sleep"),
+            patch("simulator.run.pd.DataFrame.to_sql", record_write),
         ):
             client = client_cls.return_value
 
@@ -527,7 +529,7 @@ class TestRunSimulation:
             "is_saved": 0,
             "questions": [noul_question(1)],
         }
-        monkeypatch.setattr("pipeline.inference._MAX_REQUESTS_PER_BATCH", 1)
+        monkeypatch.setattr("simulator.inference._MAX_REQUESTS_PER_BATCH", 1)
         trace: list[tuple[object, ...]] = []
         original_to_sql = pd.DataFrame.to_sql
 
@@ -565,10 +567,10 @@ class TestRunSimulation:
         }
         inference._openai_client = None
         with (
-            patch("pipeline.inference.OpenAI") as client_cls,
-            patch("pipeline.inference.time.sleep"),
+            patch("simulator.inference.OpenAI") as client_cls,
+            patch("simulator.inference.time.sleep"),
             patch(
-                "pipeline.run.persist_simulation", wraps=persist_simulation
+                "simulator.run.persist_simulation", wraps=persist_simulation
             ) as persist,
         ):
             client = client_cls.return_value
@@ -614,7 +616,7 @@ class TestRunSimulation:
             client.files.content.side_effect = lambda file_id: SimpleNamespace(
                 text=texts[file_id]
             )
-            with patch("pipeline.run.pd.DataFrame.to_sql", record_write):
+            with patch("simulator.run.pd.DataFrame.to_sql", record_write):
                 try:
                     prepare_simulation(
                         persona_db,
@@ -654,7 +656,7 @@ class TestRunSimulation:
             "is_saved": 0,
             "questions": [noul_question(1)],
         }
-        monkeypatch.setattr("pipeline.inference._MAX_REQUESTS_PER_BATCH", 1)
+        monkeypatch.setattr("simulator.inference._MAX_REQUESTS_PER_BATCH", 1)
         output = json.dumps(
             {
                 "custom_id": "0:0",
@@ -703,11 +705,11 @@ class TestRunSimulation:
 
         inference._openai_client = None
         with (
-            patch("pipeline.inference.OpenAI") as client_cls,
-            patch("pipeline.inference.ThreadPoolExecutor", _InlinePool),
-            patch("pipeline.inference.time.sleep"),
+            patch("simulator.inference.OpenAI") as client_cls,
+            patch("simulator.inference.ThreadPoolExecutor", _InlinePool),
+            patch("simulator.inference.time.sleep"),
             patch(
-                "pipeline.run.persist_simulation", wraps=persist_simulation
+                "simulator.run.persist_simulation", wraps=persist_simulation
             ) as persist,
             pytest.raises(RuntimeError, match="bad file"),
         ):
@@ -844,9 +846,9 @@ class TestRunSimulation:
             return SimpleNamespace(answers=answers)
 
         with (
-            patch("pipeline.run.run_jev_inference", side_effect=fake),
+            patch("simulator.run.run_jev_inference", side_effect=fake),
             patch(
-                "pipeline.run.persist_simulation", wraps=persist_simulation
+                "simulator.run.persist_simulation", wraps=persist_simulation
             ) as persist,
         ):
             prepare_simulation(
@@ -1040,7 +1042,7 @@ class TestRunSimulation:
             value = 0.4 if instructions[0]["question_type"] == "noul" else 3
             return answer_response(instructions, value)
 
-        with patch("pipeline.run.run_jev_inference", side_effect=fake):
+        with patch("simulator.run.run_jev_inference", side_effect=fake):
             prepare_simulation(
                 persona_db,
                 simulation_db,
@@ -1150,7 +1152,7 @@ class TestRunSimulation:
                 }
             )
 
-        with patch("pipeline.run.run_jev_inference", side_effect=fake):
+        with patch("simulator.run.run_jev_inference", side_effect=fake):
             prepare_simulation(
                 persona_db,
                 simulation_db,
@@ -1174,7 +1176,7 @@ class TestRunSimulation:
         persona_db = people_db(tmp_path / "personas.db", [(1, "alpha", 30, "West")])
         simulation_db = tmp_path / "simulations.db"
 
-        with patch("pipeline.run.run_jev_inference") as inference:
+        with patch("simulator.run.run_jev_inference") as inference:
             prepare_simulation(
                 persona_db, simulation_db, "launch", "jev", "people", [], SELECTED, []
             )
@@ -1206,7 +1208,7 @@ class TestRunSimulation:
             seen.append(instructions)
             return SimpleNamespace(answers={})
 
-        with patch("pipeline.run.run_jev_inference", side_effect=fake):
+        with patch("simulator.run.run_jev_inference", side_effect=fake):
             prepare_simulation(
                 persona_db,
                 simulation_db,
@@ -1248,7 +1250,7 @@ class TestRunSimulation:
             answers={"rate": SimpleNamespace(type="box", score=2.5)}
         )
 
-        with patch("pipeline.run.run_jev_inference", return_value=response):
+        with patch("simulator.run.run_jev_inference", return_value=response):
             prepare_simulation(
                 persona_db,
                 simulation_db,
@@ -1285,7 +1287,7 @@ class TestRunSimulation:
         ]
 
         with patch(
-            "pipeline.run.run_jev_inference",
+            "simulator.run.run_jev_inference",
             return_value=answer_response([noul_question(1)], 0.25),
         ):
             prepare_simulation(
@@ -1299,7 +1301,7 @@ class TestRunSimulation:
                 first,
             )
         with (
-            patch("pipeline.run.run_jev_inference") as inference,
+            patch("simulator.run.run_jev_inference") as inference,
             pytest.raises(
                 sqlalchemy.exc.IntegrityError, match="UNIQUE constraint failed"
             ),
@@ -1341,7 +1343,7 @@ class TestRunSimulation:
         ]
 
         with patch(
-            "pipeline.run.run_jev_inference",
+            "simulator.run.run_jev_inference",
             return_value=answer_response([noul_question(1)], 0.25),
         ):
             prepare_simulation(
@@ -1356,7 +1358,7 @@ class TestRunSimulation:
             )
         with (
             patch(
-                "pipeline.run.run_jev_inference",
+                "simulator.run.run_jev_inference",
                 return_value=answer_response([noul_question(1)], 0.75),
             ),
             pytest.raises(sqlite3.OperationalError, match="no column"),
@@ -1409,9 +1411,9 @@ class TestRunSimulation:
 
         with (
             patch(
-                "pipeline.run.persist_simulation", wraps=persist_simulation
+                "simulator.run.persist_simulation", wraps=persist_simulation
             ) as persist,
-            patch("pipeline.run.run_jev_inference", side_effect=fake),
+            patch("simulator.run.run_jev_inference", side_effect=fake),
             pytest.raises(RuntimeError, match="model down") as raised,
         ):
             prepare_simulation(
@@ -1487,7 +1489,7 @@ class TestRunSimulation:
 
         def run() -> None:
             try:
-                with patch("pipeline.run.run_jev_inference", side_effect=fake):
+                with patch("simulator.run.run_jev_inference", side_effect=fake):
                     prepare_simulation(
                         persona_db,
                         simulation_db,
@@ -1526,7 +1528,7 @@ class TestRunSimulation:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The worker stores a finished persona before it starts another."""
-        monkeypatch.setattr("pipeline.inference._JEV_WORKERS", 1)
+        monkeypatch.setattr("simulator.inference._JEV_WORKERS", 1)
         persona_db = people_db(
             tmp_path / "personas.db",
             [(1, "alpha", 30, "West"), (2, "beta", 40, "West")],
@@ -1553,7 +1555,7 @@ class TestRunSimulation:
                 ) == [(1, 0.5)]
             return answer_response(instructions, 0.5)
 
-        with patch("pipeline.run.run_jev_inference", side_effect=fake):
+        with patch("simulator.run.run_jev_inference", side_effect=fake):
             prepare_simulation(
                 persona_db,
                 simulation_db,
@@ -1612,8 +1614,8 @@ class TestRunSimulation:
         def run() -> None:
             try:
                 with (
-                    patch("pipeline.run.run_jev_inference", side_effect=fake),
-                    patch("pipeline.run.parse_typesafe_response", side_effect=spy),
+                    patch("simulator.run.run_jev_inference", side_effect=fake),
+                    patch("simulator.run.parse_typesafe_response", side_effect=spy),
                 ):
                     prepare_simulation(
                         persona_db,
@@ -1650,94 +1652,6 @@ class TestRunSimulation:
             (0.5, "Jev does not provide reasons", 0.5, "Jev does not provide reasons")
         ]
 
-    def test_jev_reads_the_next_page_when_the_queue_has_room(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A later persona page stays unread while the Jev queue is full."""
-        persona_count = inference._JEV_WORKERS * 2 + 2
-        persona_db = people_db(
-            tmp_path / "personas.db",
-            [(index, f"p{index}", 30, "West") for index in range(1, persona_count + 1)],
-        )
-        simulation_db = tmp_path / "simulations.db"
-        campaigns = [
-            {
-                "name": "Launch",
-                "description": "Offer",
-                "is_saved": 0,
-                "questions": [noul_question(1)],
-            }
-        ]
-        pages_loaded = 0
-        page_lock = threading.Lock()
-        release = threading.Event()
-        monkeypatch.setattr("pipeline.prepare._PERSONA_PAGE_SIZE", 1)
-
-        def tracking(*args: object, **kwargs: object) -> Iterator[object]:
-            nonlocal pages_loaded
-            for page in iter_persona_pages(*args, **kwargs):
-                with page_lock:
-                    pages_loaded += 1
-                yield page
-
-        started_before_the_last_page = False
-
-        def fake(
-            _model_name: str,
-            instructions: list[dict[str, object]],
-            _state: dict[str, str],
-        ) -> SimpleNamespace:
-            nonlocal started_before_the_last_page
-            with page_lock:
-                if pages_loaded < persona_count:
-                    started_before_the_last_page = True
-            assert release.wait(2)
-            return answer_response(instructions, 0.5)
-
-        monkeypatch.setattr("pipeline.run.iter_persona_pages", tracking)
-        monkeypatch.setattr("pipeline.run.run_jev_inference", fake)
-        finished: list[Exception | None] = []
-
-        def run() -> None:
-            try:
-                prepare_simulation(
-                    persona_db,
-                    simulation_db,
-                    "launch",
-                    "jev",
-                    "people",
-                    [],
-                    SELECTED,
-                    campaigns,
-                )
-            except Exception as exc:
-                finished.append(exc)
-                raise
-            else:
-                finished.append(None)
-
-        worker = threading.Thread(target=run)
-        worker.start()
-        stable = 0
-        for _ in range(100):
-            time.sleep(0.01)
-            with page_lock:
-                current = pages_loaded
-            if current == stable and current > inference._JEV_WORKERS:
-                break
-            stable = current
-        with page_lock:
-            stalled = pages_loaded
-        assert stalled == inference._JEV_WORKERS * 2 + 1
-        release.set()
-        worker.join(2)
-        assert finished == [None]
-        assert started_before_the_last_page
-        assert pages_loaded == persona_count
-        assert (
-            query(simulation_db, "SELECT COUNT(*) FROM launch")[0][0] == persona_count
-        )
-
     def test_missing_answer_marks_the_run_failed(self, tmp_path: Path) -> None:
         """A response that omits a question name fails the run."""
         persona_db = people_db(tmp_path / "personas.db", [(1, "alpha", 30, "West")])
@@ -1753,7 +1667,7 @@ class TestRunSimulation:
 
         with (
             patch(
-                "pipeline.run.run_jev_inference",
+                "simulator.run.run_jev_inference",
                 return_value=SimpleNamespace(answers={}),
             ),
             pytest.raises(KeyError),
@@ -1864,7 +1778,7 @@ class TestRunSimulation:
             }
         ]
 
-        with patch("pipeline.run.run_jev_inference") as inference:
+        with patch("simulator.run.run_jev_inference") as inference:
             prepare_simulation(
                 persona_db,
                 simulation_db,
@@ -1893,7 +1807,7 @@ class TestRunSimulation:
         campaigns = [{"description": "Offer", "is_saved": 0, "questions": []}]
 
         with (
-            patch("pipeline.run.run_jev_inference") as inference,
+            patch("simulator.run.run_jev_inference") as inference,
             pytest.raises(KeyError, match="name"),
         ):
             prepare_simulation(

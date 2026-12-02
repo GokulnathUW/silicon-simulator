@@ -7,9 +7,10 @@ import pandas as pd
 
 from config import setting_path
 from ingest_personas.sqlite import connect_sqlite
-from pipeline.inference import run_chatgpt_inference, run_inference, run_jev_calls
-from pipeline.prepare import create_instructions, create_state, fetch_personas
-from pipeline.run import parse_model_response
+from simulator.inference import run_chatgpt_inference, run_inference, run_jev_calls
+from simulator.model_inputs import create_instructions, create_state
+from simulator.user_inputs import fetch_personas
+from simulator.run import parse_model_response
 
 ROOT = Path(__file__).resolve().parents[1]
 EVAL_TABLES = ROOT / "sql" / "eval_tables.sql"

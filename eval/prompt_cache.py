@@ -10,8 +10,8 @@ from tqdm import tqdm
 from config import setting, setting_path
 from eval.runs import collect_personas
 from ingest_personas.sqlite import connect_sqlite
-from pipeline.inference import _ChatgptResponse, run_chatgpt_inference
-from pipeline.prepare import create_instructions, create_state
+from simulator.inference import _ChatgptResponse, run_chatgpt_inference
+from simulator.model_inputs import create_instructions, create_state
 
 N_PERSONAS = 20
 N_QUESTIONS = 30

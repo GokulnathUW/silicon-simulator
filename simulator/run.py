@@ -10,18 +10,13 @@ from typing import Any
 import pandas as pd
 
 from ingest_personas.sqlite import connect_sqlalchemy, connect_sqlite
-from pipeline.inference import (
+from simulator.inference import (
     _run_chatgpt_groups,
     run_jev_calls,
     run_jev_inference,
 )
-from pipeline.prepare import (
-    create_instructions,
-    create_state,
-    iter_persona_pages,
-    prepare_campaign_info,
-    prepare_question_info,
-)
+from simulator.model_inputs import create_instructions, create_state
+from simulator.user_inputs import fetch_personas, prepare_campaign_info, prepare_question_info
 
 SIMULATION_TABLES = (
     Path(__file__).resolve().parents[1] / "sql" / "simulation_tables.sql"
@@ -159,7 +154,8 @@ def persist_simulation_inputs(
 
 def run_simulation_with_typesafe(
     model_name: str,
-    pages: Iterator[tuple[dict[object, str], dict[object, dict[str, object]]]],
+    personas: dict[object, str],
+    rows: dict[object, dict[str, object]],
     campaigns: list[dict[str, object]],
     simulation_path: Path,
     simulation_name: str,
@@ -186,24 +182,23 @@ def run_simulation_with_typesafe(
             )
 
     def calls() -> Iterator[Callable[[], None]]:
-        # The next page is read when the queue can take another persona.
-        for page_personas, page_rows in pages:
-            for persona_id, persona in page_personas.items():
-                row = page_rows[persona_id]
-                yield lambda row=row, persona=persona: answer_persona(row, persona)
+        for persona_id, persona in personas.items():
+            row = rows[persona_id]
+            yield lambda row=row, persona=persona: answer_persona(row, persona)
 
     run_jev_calls(calls())
 
 
 def run_simulation_with_openai(
     model_name: str,
-    pages: Iterator[tuple[dict[object, str], dict[object, dict[str, object]]]],
+    personas: dict[object, str],
+    rows: dict[object, dict[str, object]],
     campaigns: list[dict[str, object]],
     simulation_path: Path,
     simulation_name: str,
     simulation_id: int,
 ) -> None:
-    """Ask ChatGPT for every persona page, store each finished batch, and mark success."""
+    """Ask ChatGPT for every persona, store each finished batch, and mark success."""
     job_rows: list[tuple[dict[str, object], list[dict[str, object]]]] = []
 
     def groups() -> Iterator[
@@ -211,26 +206,25 @@ def run_simulation_with_openai(
     ]:
         # One group per persona, so every campaign for that persona stays in one batch.
         job_index = 0
-        for personas, page_rows in pages:
-            for persona_id, persona in personas.items():
-                group = []
-                row = page_rows[persona_id]
-                for campaign in campaigns:
-                    instructions = create_instructions(
-                        int(campaign["id"]), campaign["questions"]
+        for persona_id, persona in personas.items():
+            group = []
+            row = rows[persona_id]
+            for campaign in campaigns:
+                instructions = create_instructions(
+                    int(campaign["id"]), campaign["questions"]
+                )
+                state = create_state(str(persona), str(campaign["description"]))
+                group.append(
+                    (
+                        job_index,
+                        instructions,
+                        state,
+                        f"PR_{persona_id}_CMP_{campaign['id']}",
                     )
-                    state = create_state(str(persona), str(campaign["description"]))
-                    group.append(
-                        (
-                            job_index,
-                            instructions,
-                            state,
-                            f"PR_{persona_id}_CMP_{campaign['id']}",
-                        )
-                    )
-                    job_rows.append((row, instructions))
-                    job_index += 1
-                yield group
+                )
+                job_rows.append((row, instructions))
+                job_index += 1
+            yield group
 
     def write_batch(
         parsed: dict[str, tuple[Any, dict[str, Any]]],
@@ -279,14 +273,15 @@ def prepare_simulation(
     )
 
     try:
+        personas, rows = fetch_personas(
+            personas_path, persona_table, filters, selected_columns, limit
+        )
         if model_name.startswith("jev"):
-            # Read one persona page at a time. The next page waits while the queue is full.
             # Success is recorded only after every worker has finished.
             run_simulation_with_typesafe(
                 model_name,
-                iter_persona_pages(
-                    personas_path, persona_table, filters, selected_columns, limit
-                ),
+                personas,
+                rows,
                 campaigns,
                 simulation_path,
                 simulation_name,
@@ -296,13 +291,11 @@ def prepare_simulation(
                     conn, simulation_id, simulation_name, model_name, "success"
                 )
         else:
-            # Pages keep an unfilled batch open instead of closing it early.
             # Success is recorded after every submitted batch has been written.
             run_simulation_with_openai(
                 model_name,
-                iter_persona_pages(
-                    personas_path, persona_table, filters, selected_columns, limit
-                ),
+                personas,
+                rows,
                 campaigns,
                 simulation_path,
                 simulation_name,

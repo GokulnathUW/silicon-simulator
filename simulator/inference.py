@@ -433,7 +433,7 @@ def _iter_batch_payloads(
     explicit_cache: bool,
 ) -> Iterator[bytes]:
     """Yield each closed batch payload. Only the open batch is retained."""
-    # Encode one group at a time. A group from the next page can fill this batch.
+    # Encode one group at a time. The next group can fill this batch.
     current_lines: list[bytes] = []
     current_bytes = 0
     for group in groups:

@@ -14,9 +14,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from config import setting_path
-from questions.ad import ADS, REACTIONS
-from questions.choice import CHOICE_QUESTIONS
-from questions.yes_no import YES_NO_QUESTIONS
+from demo_questions.choice import CHOICE_QUESTIONS
+from demo_questions.noul import YES_NO_QUESTIONS
+from demo_questions.score import ADS, REACTIONS
 
 SCHEMA_PATH = ROOT / "sql" / "demo_questions.sql"
 

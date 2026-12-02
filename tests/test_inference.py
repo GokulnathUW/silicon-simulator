@@ -22,7 +22,7 @@ from simulator.inference import (
     run_inference,
     run_jev_calls,
 )
-from simulator.prepare_inputs import create_instructions
+from simulator.model_inputs import create_instructions
 
 
 def instruction(
