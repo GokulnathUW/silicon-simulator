@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from ingest_personas.sqlite import connect_sqlite
+from database.connection import connect_sqlite
 from prompts.system_prompt import SYSTEM_PROMPT
 from simulator.model_inputs import (
     _remove_empty_keys,
@@ -1058,7 +1058,6 @@ class TestCreateInstructions:
                 "question_name": "like",
                 "question_type": "noul",
                 "instructions": "Do you like it?",
-                "focus": "tone",
                 "criteria": {"true": "yes", "false": "no"},
                 "notes": "ignored",
             },
@@ -1083,8 +1082,6 @@ class TestCreateInstructions:
                 "instructions": {
                     "system_prompt": SYSTEM_PROMPT,
                     "question": "Do you like it?",
-                    "focus": "tone",
-                    "inspect": "`campaign`",
                 },
                 "criteria": {"true": "yes", "false": "no"},
             },
@@ -1119,23 +1116,6 @@ class TestCreateInstructions:
         )
 
         assert prepared[0]["question_column_name"] == "camp_12_ques34"
-
-    @pytest.mark.parametrize("focus", ["missing", None, ""])
-    def test_blank_focus_is_omitted(self, focus: object) -> None:
-        """Focus is included only when it has text."""
-        question = {
-            "id": 1,
-            "question_name": "like",
-            "question_type": "noul",
-            "instructions": "Do you like it?",
-            "criteria": {"true": "yes", "false": "no"},
-        }
-        if focus != "missing":
-            question["focus"] = focus
-
-        prepared = create_instructions(1, [question])
-
-        assert "focus" not in prepared[0]["instructions"]
 
     @pytest.mark.parametrize(
         ("criteria", "expected"),
@@ -1224,33 +1204,6 @@ class TestCreateInstructions:
 
         assert "question" not in prepared[0]["instructions"]
         assert prepared[0]["instructions"]["system_prompt"] == SYSTEM_PROMPT
-        assert prepared[0]["instructions"]["inspect"] == "`campaign`"
-
-    def test_instruction_dicts_are_independent(self) -> None:
-        """Changing one prepared instruction does not change another."""
-        questions = [
-            {
-                "id": 1,
-                "question_name": "a",
-                "question_type": "score",
-                "instructions": "A",
-                "focus": "tone",
-                "criteria": ["a"],
-            },
-            {
-                "id": 2,
-                "question_name": "b",
-                "question_type": "score",
-                "instructions": "B",
-                "criteria": ["b"],
-            },
-        ]
-
-        prepared = create_instructions(1, questions)
-        prepared[0]["instructions"]["focus"] = "changed"
-
-        assert "focus" not in prepared[1]["instructions"]
-        assert questions[0]["focus"] == "tone"
 
     @pytest.mark.parametrize(
         "missing",

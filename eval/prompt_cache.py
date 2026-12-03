@@ -9,8 +9,8 @@ from tqdm import tqdm
 
 from config import setting, setting_path
 from eval.runs import collect_personas
-from ingest_personas.sqlite import connect_sqlite
-from simulator.inference import _ChatgptResponse, run_chatgpt_inference
+from database.connection import connect_sqlite
+from simulator.inference import _ChatgptResponse, run_openai_inference
 from simulator.model_inputs import create_instructions, create_state
 
 N_PERSONAS = 20
@@ -95,7 +95,6 @@ def collect_demo_questions(
                 "item_id": name,
                 "question_type": "score",
                 "instructions": instructions["question"],
-                "focus": instructions["focus"],
                 "criteria": json.loads(criteria_json),
             }
         )
@@ -122,7 +121,6 @@ def collect_demo_questions(
                 "item_id": f"{category}-{len(questions) + 1}",
                 "question_type": category,
                 "instructions": instructions["question"],
-                "focus": instructions["focus"],
                 "criteria": json.loads(criteria_json),
                 "campaign": campaign,
                 "campaign_id": campaign_id,
@@ -207,7 +205,7 @@ def report_cache(
         jobs.append((instructions, state))
         if cache_keys is not None:
             cache_keys.append(f"PR_{persona_id}_CMP_{state['campaign_id']}")
-    responses = run_chatgpt_inference(
+    responses = run_openai_inference(
         model_name,
         jobs,
         explicit_cache=explicit_cache,

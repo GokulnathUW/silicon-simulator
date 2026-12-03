@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from ingest_personas.sqlite import connect_sqlite
+from database.connection import connect_sqlite
 from simulator.run import SIMULATION_TABLES
 
 

@@ -6,8 +6,8 @@ from pathlib import Path
 import pandas as pd
 
 from config import setting_path
-from ingest_personas.sqlite import connect_sqlite
-from simulator.inference import run_chatgpt_inference, run_inference, run_jev_calls
+from database.connection import connect_sqlite
+from simulator.inference import run_openai_inference, run_inference, run_jev_calls
 from simulator.model_inputs import create_instructions, create_state
 from simulator.user_inputs import fetch_personas
 from simulator.run import parse_model_response
@@ -244,7 +244,7 @@ def run_eval(
         prepared.append((persona_id, item_id, question, state, instructions))
 
     if model_name.startswith("gpt"):
-        responses = run_chatgpt_inference(
+        responses = run_openai_inference(
             model_name,
             [(instructions, state) for _, _, _, state, instructions in prepared],
         )

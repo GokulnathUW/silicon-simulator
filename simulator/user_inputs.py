@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from ingest_personas.sqlite import check_if_table_exists, connect_sqlite
+from database.connection import check_if_table_exists, connect_sqlite
 from prompts.system_prompt import SYSTEM_PROMPT
 
 

@@ -9,18 +9,16 @@ from typing import Any
 
 import pandas as pd
 
-from ingest_personas.sqlite import connect_sqlalchemy, connect_sqlite
+from database.connection import connect_sqlalchemy, connect_sqlite
 from simulator.inference import (
     _run_chatgpt_groups,
     run_jev_calls,
-    run_jev_inference,
+    run_typesafe_inference,
 )
 from simulator.model_inputs import create_instructions, create_state
 from simulator.user_inputs import fetch_personas, prepare_campaign_info, prepare_question_info
 
-SIMULATION_TABLES = (
-    Path(__file__).resolve().parents[1] / "sql" / "simulation_tables.sql"
-)
+SIMULATION_TABLES_SQL = Path(__file__).resolve().parents[1] / "sql" / "simulations.sql"
 
 
 def persist_simulation(
@@ -32,6 +30,7 @@ def persist_simulation(
 ) -> None:
     """Record a simulation run or update its outcome."""
     if status == "running":
+        # Insert new simulation
         conn.execute(
             """
             INSERT INTO simulations (simulation_id, simulation_name, model_name, status)
@@ -40,6 +39,7 @@ def persist_simulation(
             (simulation_id, simulation_name, model_name, status),
         )
     else:
+        # Update existing simulation
         conn.execute(
             "UPDATE simulations SET status = ? WHERE simulation_id = ?",
             (status, simulation_id),
@@ -82,27 +82,21 @@ def persist_simulation_inputs(
             raw = conn.connection.driver_connection
 
             # Create the simulation tables when they are not already there.
-            raw.executescript(SIMULATION_TABLES.read_text())
+            raw.executescript(SIMULATION_TABLES_SQL.read_text())
             transaction = conn.begin()
 
             # Next simulation id.
-            simulation_id = raw.execute(
-                "SELECT COALESCE(MAX(simulation_id), 0) + 1 FROM simulations"
-            ).fetchone()[0]
+            simulation_id = raw.execute("SELECT COALESCE(MAX(simulation_id), 0) + 1 FROM simulations").fetchone()[0]
 
             # Persist this run as in progress.
-            persist_simulation(
-                raw, simulation_id, simulation_name, model_name, "running"
-            )
+            persist_simulation(conn, simulation_id, simulation_name, model_name, "running")
 
             # Persist unsaved campaigns.
             campaign_info_df = prepare_campaign_info(raw, campaigns)
             unsaved_campaigns = campaign_info_df.loc[campaign_info_df["is_saved"] != 1]
 
             if not unsaved_campaigns.empty:
-                unsaved_campaigns.to_sql(
-                    "campaigns", conn, if_exists="append", index=False
-                )
+                unsaved_campaigns.to_sql("campaigns", conn, if_exists="append", index=False)
 
             # Add campaign ids to the campaigns.
             campaign_ids = campaign_info_df["id"].tolist()
@@ -110,12 +104,8 @@ def persist_simulation_inputs(
                 campaign["id"] = campaign_id
 
             # Persist the simulation-campaign relationships.
-            simulation_campaigns_df = pd.DataFrame(
-                {"simulation_id": simulation_id, "campaign_id": campaign_info_df["id"]}
-            )
-            simulation_campaigns_df.to_sql(
-                "simulation_campaigns", conn, if_exists="append", index=False
-            )
+            simulation_campaigns_df = pd.DataFrame({"simulation_id": simulation_id, "campaign_id": campaign_info_df["id"]})
+            simulation_campaigns_df.to_sql("simulation_campaigns", conn, if_exists="append", index=False)
 
             question_info_df = prepare_question_info(raw, campaigns)
 
@@ -135,14 +125,10 @@ def persist_simulation_inputs(
             )
 
             if not unsaved_questions.empty:
-                unsaved_questions.to_sql(
-                    "questions", conn, if_exists="append", index=False
-                )
+                unsaved_questions.to_sql("questions", conn, if_exists="append", index=False)
 
             # Persist the campaign-question relationships.
-            campaign_questions_df.to_sql(
-                "campaign_questions", conn, if_exists="append", index=False
-            )
+            campaign_questions_df.to_sql("campaign_questions", conn, if_exists="append", index=False)
 
             transaction.commit()
         except Exception:
@@ -155,7 +141,7 @@ def persist_simulation_inputs(
 def run_simulation_with_typesafe(
     model_name: str,
     personas: dict[object, str],
-    rows: dict[object, dict[str, object]],
+    simulation_result_frame: dict[object, dict[str, object]],
     campaigns: list[dict[str, object]],
     simulation_path: Path,
     simulation_name: str,
@@ -168,22 +154,23 @@ def run_simulation_with_typesafe(
         for campaign in campaigns:
             instructions = create_instructions(campaign["id"], campaign["questions"])
             state = create_state(persona, str(campaign["description"]))
-            simulated_responses = run_jev_inference(model_name, instructions, state)
+            simulated_responses = run_typesafe_inference(model_name, instructions, state)
+
+            # Store the answers in the simulation result frame
             for instruction in instructions:
                 answer = simulated_responses.answers[instruction["question_name"]]
                 value, reason = parse_typesafe_response(answer)
                 column = str(instruction["question_column_name"])
                 row[column] = value
                 row[column + "_reason"] = reason
+                
         # Store this persona before the worker takes another.
         with write_lock, connect_sqlite(simulation_path) as conn:
-            pd.DataFrame([row]).to_sql(
-                simulation_name, conn, if_exists="append", index=False
-            )
+            pd.DataFrame([row]).to_sql(simulation_name, conn, if_exists="append", index=False)
 
     def calls() -> Iterator[Callable[[], None]]:
         for persona_id, persona in personas.items():
-            row = rows[persona_id]
+            row = simulation_result_frame[persona_id]
             yield lambda row=row, persona=persona: answer_persona(row, persona)
 
     run_jev_calls(calls())
@@ -192,11 +179,10 @@ def run_simulation_with_typesafe(
 def run_simulation_with_openai(
     model_name: str,
     personas: dict[object, str],
-    rows: dict[object, dict[str, object]],
+    simulation_result_frame: dict[object, dict[str, object]],
     campaigns: list[dict[str, object]],
     simulation_path: Path,
     simulation_name: str,
-    simulation_id: int,
 ) -> None:
     """Ask ChatGPT for every persona, store each finished batch, and mark success."""
     job_rows: list[tuple[dict[str, object], list[dict[str, object]]]] = []
@@ -208,7 +194,7 @@ def run_simulation_with_openai(
         job_index = 0
         for persona_id, persona in personas.items():
             group = []
-            row = rows[persona_id]
+            row = simulation_result_frame[persona_id]
             for campaign in campaigns:
                 instructions = create_instructions(
                     int(campaign["id"]), campaign["questions"]
@@ -243,14 +229,11 @@ def run_simulation_with_openai(
         if not ready:
             return
         with connect_sqlite(simulation_path) as conn:
-            pd.DataFrame(list(ready.values())).to_sql(
-                simulation_name, conn, if_exists="append", index=False
-            )
+            pd.DataFrame(list(ready.values())).to_sql(simulation_name, conn, if_exists="append", index=False)
 
     # Returns only after every submitted batch has been written.
     _run_chatgpt_groups(model_name, groups(), explicit_cache=True, on_batch=write_batch)
-    with connect_sqlite(simulation_path) as conn:
-        persist_simulation(conn, simulation_id, simulation_name, model_name, "success")
+    
 
 
 def prepare_simulation(
@@ -268,44 +251,36 @@ def prepare_simulation(
     personas_path = Path(persona_db).expanduser().resolve()
     simulation_path = Path(simulation_db).expanduser().resolve()
     simulation_path.parent.mkdir(parents=True, exist_ok=True)
-    simulation_id = persist_simulation_inputs(
-        simulation_path, simulation_name, model_name, campaigns
-    )
+
+    simulation_id = persist_simulation_inputs(simulation_path, simulation_name, model_name, campaigns)
 
     try:
-        personas, rows = fetch_personas(
-            personas_path, persona_table, filters, selected_columns, limit
-        )
+        personas, simulation_result_frame = fetch_personas(personas_path, persona_table, filters, selected_columns, limit)
         if model_name.startswith("jev"):
             # Success is recorded only after every worker has finished.
             run_simulation_with_typesafe(
                 model_name,
                 personas,
-                rows,
+                simulation_result_frame,
                 campaigns,
                 simulation_path,
                 simulation_name,
             )
-            with connect_sqlite(simulation_path) as conn:
-                persist_simulation(
-                    conn, simulation_id, simulation_name, model_name, "success"
-                )
         else:
             # Success is recorded after every submitted batch has been written.
             run_simulation_with_openai(
                 model_name,
                 personas,
-                rows,
+                simulation_result_frame,
                 campaigns,
                 simulation_path,
                 simulation_name,
-                simulation_id,
             )
+        with connect_sqlite(simulation_path) as conn:
+            persist_simulation(conn, simulation_id, simulation_name, model_name, "success")
 
     except Exception:
         with connect_sqlite(simulation_path) as conn:
             # Mark the simulation failed. Persona rows already stored stay in place.
-            persist_simulation(
-                conn, simulation_id, simulation_name, model_name, "failure"
-            )
+            persist_simulation(conn, simulation_id, simulation_name, model_name, "failure")
         raise

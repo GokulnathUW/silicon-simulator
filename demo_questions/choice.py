@@ -48,17 +48,12 @@ Two maintenance plans are sold at the same desk. The basic plan is $29 a month f
 
 def _choice(
     question: str,
-    focus: str,
     choices: dict[str, ChoiceCriterion],
 ) -> ChoiceQuestion:
     """Return one choice question on the shared car-and-commute packet."""
     return ChoiceQuestion(
         campaign=CAMPAIGN,
-        instructions={
-            "question": question,
-            "inspect": "`campaign`",
-            "focus": focus,
-        },
+        instructions={"question": question},
         choices=choices,
     )
 

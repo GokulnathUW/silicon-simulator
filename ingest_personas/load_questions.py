@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from ingest_personas.sqlite import insert_to_table
+from database.connection import insert_to_table
 
 _QUESTION_COLUMNS = (
     "item_id",

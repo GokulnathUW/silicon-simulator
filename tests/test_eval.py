@@ -65,7 +65,7 @@ class TestRunEval:
         )
         answer = SimpleNamespace(choice="high", reason="The tone fits.")
         monkeypatch.setattr(
-            "eval.runs.run_chatgpt_inference",
+            "eval.runs.run_openai_inference",
             lambda model_name, jobs: [SimpleNamespace(answers={"q1": answer})],
         )
         monkeypatch.setattr("eval.runs.setting_path", lambda name: tmp_path / "eval.db")

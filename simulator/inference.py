@@ -133,46 +133,43 @@ def run_inference(
 ) -> SystemOneResponse | _ChatgptResponse:
     """Return the model's answers for one persona and campaign."""
     if model_name.startswith("jev"):
-        return run_jev_inference(model_name, instructions, state)
+        return run_typesafe_inference(model_name, instructions, state)
     if model_name.startswith("gpt"):
-        return run_chatgpt_inference(model_name, [(instructions, state)])[0]
+        return run_openai_inference(model_name, [(instructions, state)])[0]
     raise ValueError(f"Unsupported model: {model_name}")
 
 
-def run_jev_inference(
+def run_typesafe_inference(
     model_name: str,
-    instructions: list[dict[str, object]],
+    question_list: list[dict[str, object]],
     state: dict[str, str],
 ) -> SystemOneResponse:
     """Return Jev's answers for one persona and campaign."""
 
-    # Each instruction becomes the matching typesafe question.
+    # Each question in the list becomes the matching typesafe question.
     questions: dict[str, Noul | Choice | Score] = {}
-    for item in instructions:
+
+    for item in question_list:
         question_type = str(item["question_type"]).lower()
-        # Copy so a later persona still sees the original system prompt.
-        prompt = dict(item["instructions"])
-        system_prompt = prompt.pop("system_prompt")
-        question = prompt["question"]
-        prompt["question"] = f"{system_prompt}\n{question}"
+
+        question_text = f"{SYSTEM_PROMPT}\n{item['question']}"
+        instructions = {"question": question_text}
         criteria = item["criteria"]
 
+        # Create the typesafe question object
         if question_type == "noul":
-            question = Noul(
-                instructions=prompt,
-                criteria=NoulCriteria(true=criteria["true"], false=criteria["false"]),
-            )
+            criteria = NoulCriteria(true=criteria["true"], false=criteria["false"])
+            question = Noul(instructions=instructions, criteria=criteria)
 
         elif question_type == "choice":
-            question = Choice(instructions=prompt, criteria=criteria)
+            question = Choice(instructions=instructions, criteria=criteria)
 
         else:
-            question = Score(instructions=prompt, criteria=criteria)
+            question = Score(instructions=instructions, criteria=criteria)
+
         questions[str(item["question_name"])] = question
 
-    return get_typesafe_client().system_one(
-        state=state, questions=questions, model=model_name
-    )
+    return get_typesafe_client().system_one(state=state, questions=questions, model=model_name)
 
 
 def run_jev_calls(calls: Iterable[Callable[[], Any]]) -> list[Any]:
@@ -641,7 +638,7 @@ def _run_chatgpt_groups(
     return parsed_by_id, input_tokens, output_tokens, reported_model, elapsed_time
 
 
-def run_chatgpt_inference(
+def run_openai_inference(
     model_name: str,
     jobs: list[
         tuple[list[dict[str, object]], dict[str, str]]

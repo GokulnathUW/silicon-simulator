@@ -67,15 +67,7 @@ There is no sale price, no countdown, and no line about the neighbors. The peopl
 REACTIONS: tuple[Reaction, ...] = (
     Reaction(
         name="distasteful",
-        instructions={
-            "question": "How distasteful do you find this advertisement?",
-            "inspect": "`campaign`",
-            "focus": (
-                "Score poor taste. "
-                "Crude or vulgar content raises this score "
-                "even when the advertisement insults nobody."
-            ),
-        },
+        instructions={"question": "How distasteful do you find this advertisement?"},
         criteria=(
             {
                 "what": "You do not find this advertisement distasteful.",
@@ -116,14 +108,7 @@ REACTIONS: tuple[Reaction, ...] = (
     ),
     Reaction(
         name="offensive",
-        instructions={
-            "question": "How offensive do you find this advertisement?",
-            "inspect": "`campaign`",
-            "focus": (
-                "Score insults aimed at a person or a group. "
-                "Crude taste alone does not raise this score."
-            ),
-        },
+        instructions={"question": "How offensive do you find this advertisement?"},
         criteria=(
             {
                 "what": "You do not find this advertisement offensive.",
@@ -164,14 +149,7 @@ REACTIONS: tuple[Reaction, ...] = (
     ),
     Reaction(
         name="stupid",
-        instructions={
-            "question": "How stupid do you find this advertisement?",
-            "inspect": "`campaign`",
-            "focus": (
-                "Score how dumb the idea is. "
-                "An unpleasant or insulting advertisement is not stupid for that reason."
-            ),
-        },
+        instructions={"question": "How stupid do you find this advertisement?"},
         criteria=(
             {
                 "what": "You do not find this advertisement stupid.",
@@ -212,11 +190,7 @@ REACTIONS: tuple[Reaction, ...] = (
     ),
     Reaction(
         name="attractive",
-        instructions={
-            "question": "How attractive do you find this advertisement?",
-            "inspect": "`campaign`",
-            "focus": "Score how attractive you find the advertisement.",
-        },
+        instructions={"question": "How attractive do you find this advertisement?"},
         criteria=(
             {
                 "what": "You do not find this advertisement attractive.",
@@ -257,11 +231,7 @@ REACTIONS: tuple[Reaction, ...] = (
     ),
     Reaction(
         name="influential",
-        instructions={
-            "question": "How likely is this advertisement to move you to act?",
-            "inspect": "`campaign`",
-            "focus": "Score how likely the advertisement is to move you to act.",
-        },
+        instructions={"question": "How likely is this advertisement to move you to act?"},
         criteria=(
             {
                 "what": "This advertisement would not move you to act.",

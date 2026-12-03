@@ -18,7 +18,7 @@ from typesafe_sdk import Choice, Noul, Score, TypeSafeRateLimitError
 from prompts.system_prompt import SYSTEM_PROMPT
 from simulator import inference
 from simulator.inference import (
-    run_chatgpt_inference,
+    run_openai_inference,
     run_inference,
     run_jev_calls,
 )
@@ -213,7 +213,6 @@ class TestRunInference:
                 "question_name": "like",
                 "question_type": "noul",
                 "instructions": "Do you like it?",
-                "focus": "tone",
                 "criteria": {"true": "yes", "false": "no"},
             },
             {
@@ -240,11 +239,7 @@ class TestRunInference:
         assert isinstance(built["like"], Noul)
         assert isinstance(built["pick"], Choice)
         assert isinstance(built["rate"], Score)
-        assert built["like"].instructions == {
-            "question": f"{SYSTEM_PROMPT}\nDo you like it?",
-            "focus": "tone",
-            "inspect": "`campaign`",
-        }
+        assert built["like"].instructions == {"question": f"{SYSTEM_PROMPT}\nDo you like it?"}
         assert prepared[0]["instructions"]["system_prompt"] == SYSTEM_PROMPT
         assert prepared[0]["instructions"]["question"] == "Do you like it?"
         assert built["like"].criteria == prepared[0]["criteria"]
@@ -371,7 +366,7 @@ def test_chatgpt_batch_sends_every_question_together() -> None:
         )
         client.files.content.return_value = SimpleNamespace(text=text)
         try:
-            results = run_chatgpt_inference("gpt-test", jobs)
+            results = run_openai_inference("gpt-test", jobs)
         finally:
             inference._openai_client = None
 
@@ -433,7 +428,7 @@ def test_chatgpt_batch_waits_until_the_batch_finishes() -> None:
         client.batches.retrieve.return_value = finished
         client.files.content.return_value = SimpleNamespace(text=text)
         try:
-            results = run_chatgpt_inference("gpt-test", jobs)
+            results = run_openai_inference("gpt-test", jobs)
         finally:
             inference._openai_client = None
 
@@ -530,7 +525,7 @@ def test_finished_batch_is_handed_off_while_another_is_running() -> None:
             text=texts[file_id]
         )
         try:
-            results = run_chatgpt_inference("gpt-test", jobs)
+            results = run_openai_inference("gpt-test", jobs)
         finally:
             inference._openai_client = None
 
@@ -600,7 +595,7 @@ def test_finished_batch_is_parsed_before_later_batches_are_submitted() -> None:
             events.append(f"parse {file_id}") or SimpleNamespace(text=texts[file_id])
         )
         try:
-            results = run_chatgpt_inference("gpt-test", jobs)
+            results = run_openai_inference("gpt-test", jobs)
         finally:
             inference._openai_client = None
 
@@ -637,7 +632,7 @@ def test_chatgpt_batch_failure_raises() -> None:
         client.batches.create.return_value = failed
         try:
             with pytest.raises(RuntimeError, match="bad file"):
-                run_chatgpt_inference("gpt-test", jobs)
+                run_openai_inference("gpt-test", jobs)
         finally:
             inference._openai_client = None
 
@@ -695,7 +690,7 @@ def test_failed_batch_cancels_running_batches_and_raises(status: str) -> None:
         client.batches.create.side_effect = create_batch
         try:
             with pytest.raises(RuntimeError, match="bad file"):
-                run_chatgpt_inference("gpt-test", jobs)
+                run_openai_inference("gpt-test", jobs)
         finally:
             inference._openai_client = None
 
@@ -711,7 +706,7 @@ def test_chatgpt_batch_with_no_questions_does_not_call_the_api() -> None:
     inference._openai_client = None
     with patch("simulator.inference.OpenAI") as client_cls:
         try:
-            results = run_chatgpt_inference(
+            results = run_openai_inference(
                 "gpt-test", [([], {"persona": "alpha", "campaign": "launch"})]
             )
         finally:
@@ -772,7 +767,7 @@ def test_chatgpt_requests_past_the_batch_limit_go_in_another_batch() -> None:
             text={"file_out_1": first_text, "file_out_2": second_text}[file_id]
         )
         try:
-            results = run_chatgpt_inference("gpt-test", jobs)
+            results = run_openai_inference("gpt-test", jobs)
         finally:
             inference._openai_client = None
 
@@ -864,7 +859,7 @@ def test_chatgpt_batch_keeps_a_group_together() -> None:
             text={"file_out_1": first_text, "file_out_2": second_text}[file_id]
         )
         try:
-            results = run_chatgpt_inference(
+            results = run_openai_inference(
                 "gpt-test",
                 jobs,
                 group_ids=["alpha", "beta", "beta"],
@@ -954,7 +949,7 @@ def test_chatgpt_batch_closes_before_the_byte_limit() -> None:
             text={"file_out_1": first_text, "file_out_2": second_text}[file_id]
         )
         try:
-            results = run_chatgpt_inference("gpt-test", jobs)
+            results = run_openai_inference("gpt-test", jobs)
         finally:
             inference._openai_client = None
 
@@ -1022,7 +1017,7 @@ def test_closed_batch_is_submitted_before_the_next_payload_is_built() -> None:
             text=texts[file_id]
         )
         try:
-            results = run_chatgpt_inference("gpt-test", jobs)
+            results = run_openai_inference("gpt-test", jobs)
         finally:
             inference._openai_client = None
 
@@ -1053,7 +1048,7 @@ def test_chatgpt_group_larger_than_a_batch_raises() -> None:
     ):
         try:
             with pytest.raises(ValueError, match="does not fit"):
-                run_chatgpt_inference("gpt-test", jobs)
+                run_openai_inference("gpt-test", jobs)
         finally:
             inference._openai_client = None
 
@@ -1124,7 +1119,7 @@ def test_later_batches_are_submitted_before_earlier_ones_finish() -> None:
             text=texts[file_id]
         )
         try:
-            results = run_chatgpt_inference("gpt-test", jobs)
+            results = run_openai_inference("gpt-test", jobs)
         finally:
             inference._openai_client = None
 
@@ -1159,7 +1154,7 @@ def test_explicit_cache_sets_breakpoints_and_no_key() -> None:
         client.batches.create.return_value = _completed_batch(text)
         client.files.content.return_value = SimpleNamespace(text=text)
         try:
-            run_chatgpt_inference("gpt-test", _one_question_job(), explicit_cache=True)
+            run_openai_inference("gpt-test", _one_question_job(), explicit_cache=True)
         finally:
             inference._openai_client = None
 
@@ -1196,7 +1191,7 @@ def test_explicit_cache_with_key_sends_the_persona_campaign_key() -> None:
         client.batches.create.return_value = _completed_batch(text)
         client.files.content.return_value = SimpleNamespace(text=text)
         try:
-            run_chatgpt_inference(
+            run_openai_inference(
                 "gpt-test",
                 _one_question_job(),
                 explicit_cache=True,

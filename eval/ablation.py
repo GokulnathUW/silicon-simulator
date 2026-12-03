@@ -16,7 +16,7 @@ from eval.runs import (
     run_eval,
     sample_questions,
 )
-from ingest_personas.sqlite import connect_sqlite
+from database.connection import connect_sqlite
 
 INTRO = "The following is a description of a person.\n\n"
 DEMOGRAPHIC_HEADING = "The person's demographics are the following"

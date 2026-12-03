@@ -50,11 +50,7 @@ def _yes_no(question: str, focus: str, yes: str, no: str) -> YesNoQuestion:
     """Return one yes/no question on the shared relocation offer."""
     return YesNoQuestion(
         campaign=CAMPAIGN,
-        instructions={
-            "question": question,
-            "inspect": "`campaign`",
-            "focus": focus,
-        },
+        instructions={"question": question},
         criteria={
             "true": {
                 "what": yes,

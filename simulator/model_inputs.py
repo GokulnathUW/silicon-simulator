@@ -35,23 +35,7 @@ def create_instructions(
     campaign_id: int,
     questions: list[dict[str, object]],
 ) -> list[dict[str, object]]:
-    prepared: list[dict[str, object]] = []
     for question in questions:
-        prepared.append(
-            _remove_empty_keys(
-                {
-                    "id": question["id"],
-                    "question_name": question["question_name"],
-                    "question_type": question["question_type"],
-                    "question_column_name": f"camp_{campaign_id}_ques{question['id']}",  # simulation result table uses this as column name
-                    "instructions": {
-                        "system_prompt": SYSTEM_PROMPT,
-                        "question": question["instructions"],
-                        "focus": question.get("focus"),
-                        "inspect": "`campaign`",
-                    },
-                    "criteria": question["criteria"],
-                }
-            )
-        )
-    return prepared
+        question["question_column_name"] = f"camp_{campaign_id}_ques{question['id']}"
+
+    return[_remove_empty_keys(question) for question in questions]

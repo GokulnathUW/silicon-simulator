@@ -14,7 +14,7 @@ import pandas as pd
 import pytest
 import sqlalchemy.exc
 
-from ingest_personas.sqlite import connect_sqlite
+from database.connection import connect_sqlite
 from simulator import inference
 from simulator.model_inputs import create_instructions
 from simulator.run import (
@@ -777,7 +777,6 @@ class TestRunSimulation:
             "question_type": "noul",
             "instructions": "Do you like it?",
             "criteria": {"true": "likes José", "false": "does not"},
-            "focus": "tone",
             "is_saved": 0,
         }
         pick = {
@@ -786,7 +785,6 @@ class TestRunSimulation:
             "question_type": "choice",
             "instructions": "Which ad?",
             "criteria": {"A": "first", "B": "second"},
-            "focus": "",
             "is_saved": 0,
         }
         rate = {
@@ -846,7 +844,7 @@ class TestRunSimulation:
             return SimpleNamespace(answers=answers)
 
         with (
-            patch("simulator.run.run_jev_inference", side_effect=fake),
+            patch("simulator.run.run_typesafe_inference", side_effect=fake),
             patch(
                 "simulator.run.persist_simulation", wraps=persist_simulation
             ) as persist,
@@ -1042,7 +1040,7 @@ class TestRunSimulation:
             value = 0.4 if instructions[0]["question_type"] == "noul" else 3
             return answer_response(instructions, value)
 
-        with patch("simulator.run.run_jev_inference", side_effect=fake):
+        with patch("simulator.run.run_typesafe_inference", side_effect=fake):
             prepare_simulation(
                 persona_db,
                 simulation_db,
@@ -1152,7 +1150,7 @@ class TestRunSimulation:
                 }
             )
 
-        with patch("simulator.run.run_jev_inference", side_effect=fake):
+        with patch("simulator.run.run_typesafe_inference", side_effect=fake):
             prepare_simulation(
                 persona_db,
                 simulation_db,
@@ -1176,7 +1174,7 @@ class TestRunSimulation:
         persona_db = people_db(tmp_path / "personas.db", [(1, "alpha", 30, "West")])
         simulation_db = tmp_path / "simulations.db"
 
-        with patch("simulator.run.run_jev_inference") as inference:
+        with patch("simulator.run.run_typesafe_inference") as inference:
             prepare_simulation(
                 persona_db, simulation_db, "launch", "jev", "people", [], SELECTED, []
             )
@@ -1208,7 +1206,7 @@ class TestRunSimulation:
             seen.append(instructions)
             return SimpleNamespace(answers={})
 
-        with patch("simulator.run.run_jev_inference", side_effect=fake):
+        with patch("simulator.run.run_typesafe_inference", side_effect=fake):
             prepare_simulation(
                 persona_db,
                 simulation_db,
@@ -1250,7 +1248,7 @@ class TestRunSimulation:
             answers={"rate": SimpleNamespace(type="box", score=2.5)}
         )
 
-        with patch("simulator.run.run_jev_inference", return_value=response):
+        with patch("simulator.run.run_typesafe_inference", return_value=response):
             prepare_simulation(
                 persona_db,
                 simulation_db,
@@ -1287,7 +1285,7 @@ class TestRunSimulation:
         ]
 
         with patch(
-            "simulator.run.run_jev_inference",
+            "simulator.run.run_typesafe_inference",
             return_value=answer_response([noul_question(1)], 0.25),
         ):
             prepare_simulation(
@@ -1301,7 +1299,7 @@ class TestRunSimulation:
                 first,
             )
         with (
-            patch("simulator.run.run_jev_inference") as inference,
+            patch("simulator.run.run_typesafe_inference") as inference,
             pytest.raises(
                 sqlalchemy.exc.IntegrityError, match="UNIQUE constraint failed"
             ),
@@ -1343,7 +1341,7 @@ class TestRunSimulation:
         ]
 
         with patch(
-            "simulator.run.run_jev_inference",
+            "simulator.run.run_typesafe_inference",
             return_value=answer_response([noul_question(1)], 0.25),
         ):
             prepare_simulation(
@@ -1358,7 +1356,7 @@ class TestRunSimulation:
             )
         with (
             patch(
-                "simulator.run.run_jev_inference",
+                "simulator.run.run_typesafe_inference",
                 return_value=answer_response([noul_question(1)], 0.75),
             ),
             pytest.raises(sqlite3.OperationalError, match="no column"),
@@ -1413,7 +1411,7 @@ class TestRunSimulation:
             patch(
                 "simulator.run.persist_simulation", wraps=persist_simulation
             ) as persist,
-            patch("simulator.run.run_jev_inference", side_effect=fake),
+            patch("simulator.run.run_typesafe_inference", side_effect=fake),
             pytest.raises(RuntimeError, match="model down") as raised,
         ):
             prepare_simulation(
@@ -1489,7 +1487,7 @@ class TestRunSimulation:
 
         def run() -> None:
             try:
-                with patch("simulator.run.run_jev_inference", side_effect=fake):
+                with patch("simulator.run.run_typesafe_inference", side_effect=fake):
                     prepare_simulation(
                         persona_db,
                         simulation_db,
@@ -1555,7 +1553,7 @@ class TestRunSimulation:
                 ) == [(1, 0.5)]
             return answer_response(instructions, 0.5)
 
-        with patch("simulator.run.run_jev_inference", side_effect=fake):
+        with patch("simulator.run.run_typesafe_inference", side_effect=fake):
             prepare_simulation(
                 persona_db,
                 simulation_db,
@@ -1614,7 +1612,7 @@ class TestRunSimulation:
         def run() -> None:
             try:
                 with (
-                    patch("simulator.run.run_jev_inference", side_effect=fake),
+                    patch("simulator.run.run_typesafe_inference", side_effect=fake),
                     patch("simulator.run.parse_typesafe_response", side_effect=spy),
                 ):
                     prepare_simulation(
@@ -1667,7 +1665,7 @@ class TestRunSimulation:
 
         with (
             patch(
-                "simulator.run.run_jev_inference",
+                "simulator.run.run_typesafe_inference",
                 return_value=SimpleNamespace(answers={}),
             ),
             pytest.raises(KeyError),
@@ -1778,7 +1776,7 @@ class TestRunSimulation:
             }
         ]
 
-        with patch("simulator.run.run_jev_inference") as inference:
+        with patch("simulator.run.run_typesafe_inference") as inference:
             prepare_simulation(
                 persona_db,
                 simulation_db,
@@ -1807,7 +1805,7 @@ class TestRunSimulation:
         campaigns = [{"description": "Offer", "is_saved": 0, "questions": []}]
 
         with (
-            patch("simulator.run.run_jev_inference") as inference,
+            patch("simulator.run.run_typesafe_inference") as inference,
             pytest.raises(KeyError, match="name"),
         ):
             prepare_simulation(

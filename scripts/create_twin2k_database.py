@@ -3,14 +3,18 @@
 import argparse
 from pathlib import Path
 
-from sqlite import check_if_table_exists, create_tables_from_schema
+from database.connection import check_if_table_exists, create_tables_from_schema
 
 from ingest_personas.download_dataset import download_dataset_folder
 from ingest_personas.load_answers import load_answers_wave1_3, load_answers_wave4
 from ingest_personas.load_personas import load_personas
 from ingest_personas.load_questions import load_questions
 
+
+
 CATALOG_FOLDER = "question_catalog_and_human_response_csv"
+
+PERSONAS_SCHEMA_PATH = Path(__file__).resolve().parents[2] / "sql" / "personas.sql"
 
 
 def create_database(download_dir: str | Path, db_path: str | Path) -> None:
@@ -28,19 +32,19 @@ def create_database(download_dir: str | Path, db_path: str | Path) -> None:
         download_dir.mkdir(parents=True)
 
     if personas_missing:
-        create_tables_from_schema(db_path)
+        create_tables_from_schema(db_path, PERSONAS_SCHEMA_PATH)
         persona_dir = download_dataset_folder("full_persona", download_dir)
         count = load_personas(db_path, persona_dir)
         print(f"Loaded {count} personas")
 
     if questions_missing:
-        create_tables_from_schema(db_path)
+        create_tables_from_schema(db_path, PERSONAS_SCHEMA_PATH)
         catalog_dir = download_dataset_folder(CATALOG_FOLDER, download_dir)
         count = load_questions(db_path, catalog_dir)
         print(f"Loaded {count} questions")
 
     if wave1_3_missing or wave4_missing:
-        create_tables_from_schema(db_path)
+        create_tables_from_schema(db_path, PERSONAS_SCHEMA_PATH)
         catalog_dir = download_dataset_folder(CATALOG_FOLDER, download_dir)
         if wave1_3_missing:
             count = load_answers_wave1_3(db_path, catalog_dir)

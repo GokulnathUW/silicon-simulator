@@ -15,7 +15,7 @@ from eval.runs import (
     run_eval,
     sample_questions,
 )
-from ingest_personas.sqlite import connect_sqlite
+from database.connection import connect_sqlite
 
 REPEATS = 5
 
