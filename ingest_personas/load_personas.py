@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from database.connection import insert_to_table
+from database.utils import insert_to_table
 
 # Qualtrics Demographics block. Other answers stay in the questions table.
 _DEMO_QIDS = {

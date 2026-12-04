@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from database.connection import check_if_table_exists, connect_sqlite
+from database.utils import check_if_table_exists, connect_sqlite
 from prompts.system_prompt import SYSTEM_PROMPT
 
 

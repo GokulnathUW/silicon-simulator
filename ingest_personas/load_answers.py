@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from database.connection import insert_to_table
+from database.utils import insert_to_table
 
 _ANSWER_COLUMNS = (
     "persona_id",

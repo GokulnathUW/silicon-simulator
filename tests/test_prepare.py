@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from database.connection import connect_sqlite
+from database.utils import connect_sqlite
 from prompts.system_prompt import SYSTEM_PROMPT
 from simulator.model_inputs import (
     _remove_empty_keys,

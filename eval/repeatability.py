@@ -15,7 +15,7 @@ from eval.runs import (
     run_eval,
     sample_questions,
 )
-from database.connection import connect_sqlite
+from database.utils import connect_sqlite
 
 REPEATS = 5
 

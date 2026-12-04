@@ -14,7 +14,7 @@ import pandas as pd
 import pytest
 import sqlalchemy.exc
 
-from database.connection import connect_sqlite
+from database.utils import connect_sqlite
 from simulator import inference
 from simulator.model_inputs import create_instructions
 from simulator.run import (

@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from database.connection import check_if_table_exists, create_tables_from_schema
+from database.utils import check_if_table_exists, create_tables_from_schema
 
 from ingest_personas.download_dataset import download_dataset_folder
 from ingest_personas.load_answers import load_answers_wave1_3, load_answers_wave4

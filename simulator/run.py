@@ -9,7 +9,7 @@ from typing import Any
 
 import pandas as pd
 
-from database.connection import connect_sqlalchemy, connect_sqlite
+from database.utils import connect_sqlalchemy, connect_sqlite
 from simulator.inference import (
     _run_chatgpt_groups,
     run_jev_calls,

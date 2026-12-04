@@ -6,7 +6,7 @@ from pathlib import Path
 import pandas as pd
 
 from config import setting_path
-from database.connection import connect_sqlite
+from database.utils import connect_sqlite
 from simulator.inference import run_openai_inference, run_inference, run_jev_calls
 from simulator.model_inputs import create_instructions, create_state
 from simulator.user_inputs import fetch_personas

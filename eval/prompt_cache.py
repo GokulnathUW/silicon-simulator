@@ -9,7 +9,7 @@ from tqdm import tqdm
 
 from config import setting, setting_path
 from eval.runs import collect_personas
-from database.connection import connect_sqlite
+from database.utils import connect_sqlite
 from simulator.inference import _ChatgptResponse, run_openai_inference
 from simulator.model_inputs import create_instructions, create_state
 

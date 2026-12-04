@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from database.connection import connect_sqlite
+from database.utils import connect_sqlite
 from simulator.run import SIMULATION_TABLES
 
 
