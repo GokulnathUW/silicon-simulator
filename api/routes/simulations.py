@@ -6,6 +6,7 @@ from typing import Any
 from pathlib import Path
 import json
 import sqlite3
+from hashlib import sha256
 
 from fastapi import APIRouter, HTTPException, BackgroundTasks
 from pydantic import BaseModel
@@ -105,6 +106,15 @@ class SimulationResponse(BaseModel):
 
 # Endpoints
 
+def hash_question(question: Question) -> str:
+    q_dict = question.model_dump(mode="json")
+    options_sorted = sorted(q_dict["options"], key=lambda x: x["label"])
+    options_json = json.dumps(options_sorted, sort_keys=True)
+
+    payload = f"{q_dict['name']}{q_dict['type']}{q_dict['description']}{options_json}"
+    return sha256(payload.encode("utf-8")).hexdigest()
+
+
 def persona_simulation(payload: SimulationPayload):
     config = payload.persona.model_dump(exclude={"filters"})
     filters = [f.model_dump() for f in payload.persona.filters]
@@ -112,7 +122,7 @@ def persona_simulation(payload: SimulationPayload):
     config_json = json.dumps(config)
     persona_filters_json = json.dumps(filters)
 
-
+    new_questions = {} # Hash-based lookup for copy-pasted questions.
     with sqlite3.connect(SIMULATION_DB_PATH) as db:
         # 1. Insert the simulation into the database
         cursor = db.execute(
@@ -126,7 +136,7 @@ def persona_simulation(payload: SimulationPayload):
 
         # 2. Insert new campaigns and link all campaigns to simulation
         for campaign in payload.campaigns:
-            if campaign.is_new and not campaign.is_saved:
+            if campaign.is_new:
                 # Insert new campaign into the database
                 cursor = db.execute(
                     """
@@ -150,17 +160,21 @@ def persona_simulation(payload: SimulationPayload):
             # 3. Insert new questions and link all questions to campaign
             for question in campaign.questions:
                 # Insert new question into the database
-                if question.is_new and not question.is_saved:
-                    criteria_json = json.dumps([option.model_dump() for option in question.options])
-
-                    cursor = db.execute(
-                        """
-                        INSERT INTO questions (question_name, question_type, instructions, criteria, is_saved)
-                        VALUES (?, ?, ?, ?, ?)
-                        """,
-                        (question.name, question.type, question.description, criteria_json, question.is_saved)
-                    )
-                    question_id = cursor.lastrowid
+                if question.is_new:
+                    question_hash = hash_question(question)
+                    if question_hash in new_questions:
+                        question_id = new_questions[question_hash]
+                    else:
+                        criteria_json = json.dumps([option.model_dump() for option in question.options])
+                        cursor = db.execute(
+                            """
+                            INSERT INTO questions (question_name, question_type, instructions, criteria, is_saved)
+                            VALUES (?, ?, ?, ?, ?)
+                            """,
+                            (question.name, question.type, question.description, criteria_json, question.is_saved)
+                        )
+                        question_id = cursor.lastrowid
+                        new_questions[question_hash] = question_id
                 else:
                     if question.id is None:
                         raise HTTPException(status_code=422, detail="An existing question must have an ID.")
