@@ -7,14 +7,15 @@ from pathlib import Path
 import json
 import sqlite3
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, BackgroundTasks
 from pydantic import BaseModel
 
 import dotenv
 dotenv.load_dotenv()
 
 from config import setting_path 
-from database.utils import fetch_one, execute_query, fetch_all
+from database.utils import fetch_one, fetch_all
+from simulation.orchestrator import run_simulation
 
 router = APIRouter(prefix="/simulations", tags=["Simulations"])
 
@@ -104,8 +105,7 @@ class SimulationResponse(BaseModel):
 
 # Endpoints
 
-@router.post("/", response_model=SimulationCreatedResponse)
-def create_simulation(payload: SimulationPayload):
+def persona_simulation(payload: SimulationPayload):
     config = payload.persona.model_dump(exclude={"filters"})
     filters = [f.model_dump() for f in payload.persona.filters]
 
@@ -172,8 +172,15 @@ def create_simulation(payload: SimulationPayload):
                     (campaign_id, question_id)
                 )
 
-    # TODO: Run the simulation.
+    return simulation_id
 
+@router.post("/", response_model=SimulationCreatedResponse)
+def create_simulation(payload: SimulationPayload, background_tasks: BackgroundTasks):
+    # Get the simulation ID
+    simulation_id = persona_simulation(payload)
+
+    # Add the simulation to the background tasks
+    background_tasks.add_task(run_simulation, simulation_id)
     return SimulationCreatedResponse(id=simulation_id)
 
 
