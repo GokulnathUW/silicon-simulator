@@ -44,7 +44,7 @@ class TableSchemaResponse(BaseModel):
 
 @router.get("/", response_model=list[DataSourceResponse])
 def get_data_sources():
-    files = [f.lower() for f in os.listdir("data") if f.endswith(".db")]
+    files = [f.lower() for f in os.listdir("data") if f.lower().endswith(".db")]
     return [DataSourceResponse(id=f.replace(".db", ""), name=f.replace(".db", "")) for f in files]
 
 
@@ -52,6 +52,7 @@ def get_data_sources():
 def get_tables(source_id: str):
     """Get all tables in the database and their row counts."""
     db_path = Path("data") / f"{source_id}.db"
+    print(f"db_path: {db_path}")
 
     if not db_path.is_file():
         raise HTTPException(status_code=404, detail="Database not found")
@@ -61,12 +62,12 @@ def get_tables(source_id: str):
 
     table_row_counts = {}
     for table in tables:
-        quoted_table = quote_identifier(table[0])
-        count_query = f"SELECT COUNT(*) FROM {quoted_table}"
-        count = fetch_one(db_path, count_query, (quoted_table,))
-        table_row_counts[table[0]] = count if count else 0
+        quoted_table = quote_identifier(table["name"])
+        count_query = f"SELECT COUNT(*) AS row_count FROM {quoted_table}"
+        count = fetch_one(db_path, count_query)["row_count"]
+        table_row_counts[table["name"]] = count if count else 0
 
-    return [TableResponse(name=table[0], row_count=table_row_counts[table[0]]) for table in tables]
+    return [TableResponse(name=table["name"], row_count=table_row_counts[table["name"]]) for table in tables]
 
 
 @router.get("/{source_id}/tables/{table_name}/schema", response_model=TableSchemaResponse)
@@ -80,15 +81,18 @@ def get_table_schema(source_id: str, table_name: str):
     if not check_if_table_exists(db_path, table_name):
         raise HTTPException(status_code=404, detail="Table not found")
 
-    table_info = fetch_all(db_path, f"PRAGMA table_info('{quote_identifier(table_name)}')")
+    table_info = fetch_all(
+    db_path,
+    f"PRAGMA table_info({quote_identifier(table_name)})"
+)
 
     primary_key = None
     columns = []
 
     for column in table_info:
-        column_name = column[1]
-        raw_type = (column[2] or "").upper()
-        is_primary_key = column[5] > 0
+        column_name = column["name"]
+        raw_type = (column["type"] or "").upper()
+        is_primary_key = column["pk"] > 0
 
         if is_primary_key:
             primary_key = column_name
@@ -108,8 +112,8 @@ def get_table_schema(source_id: str, table_name: str):
         quoted_table = quote_identifier(table_name)
 
         # Calculate cardinality.
-        cardinality_query = f"SELECT COUNT(DISTINCT {quoted_column}) FROM {quoted_table}"
-        cardinality = fetch_one(db_path, cardinality_query)
+        cardinality_query = f"SELECT COUNT(DISTINCT {quoted_column}) AS cardinality FROM {quoted_table}"
+        cardinality = fetch_one(db_path, cardinality_query)["cardinality"]
 
         column_schema = {
             "name": column_name,
@@ -119,25 +123,25 @@ def get_table_schema(source_id: str, table_name: str):
 
         # Get min and max for numeric columns.
         if data_type in ("INTEGER", "REAL"):
-            min_max_query = f"SELECT MIN({quoted_column}), MAX({quoted_column}) FROM {quoted_table}"
+            min_max_query = f"SELECT MIN({quoted_column}) AS min, MAX({quoted_column}) AS max FROM {quoted_table}"
             min_max = fetch_one(db_path, min_max_query)
 
             if min_max:
-                column_schema["min"] = min_max[0]
-                column_schema["max"] = min_max[1]
+                column_schema["min"] = min_max["min"]
+                column_schema["max"] = min_max["max"]
 
         # Get unique values for low-cardinality columns.
         if cardinality is not None and cardinality <= UNIQUE_VALUES_THRESHOLD:
             unique_rows = fetch_all(
                 db_path,
                 f"""
-                SELECT DISTINCT {quoted_column}
+                SELECT DISTINCT {quoted_column} AS unique_value
                 FROM {quoted_table}
                 WHERE {quoted_column} IS NOT NULL
                 ORDER BY {quoted_column}
                 """
             )
-            column_schema["unique_values"] = [row[0] for row in unique_rows]
+            column_schema["unique_values"] = [row["unique_value"] for row in unique_rows]
 
         columns.append(ColumnSchema(**column_schema))
 

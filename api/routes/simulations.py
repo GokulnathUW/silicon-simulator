@@ -3,7 +3,6 @@
 # TODO: Campaigns and questions are inserted one at a time. This is inefficient.
 
 from typing import Any
-from pathlib import Path
 import json
 import sqlite3
 from hashlib import sha256
@@ -14,14 +13,14 @@ from pydantic import BaseModel
 import dotenv
 dotenv.load_dotenv()
 
-from config import setting_path 
 from database.utils import fetch_one, fetch_all
-from simulation.orchestrator import run_simulation
+from simulator.orchestrator import run_simulation
+
+from api.config import SIMULATION_DB_PATH
 
 router = APIRouter(prefix="/simulations", tags=["Simulations"])
 
-SIMULATION_DB_PATH = Path("data") / "simulations.db"
-CURRENT_PROMPT_VERSION = setting_path.get("current_prompt_version")
+CURRENT_PROMPT_VERSION = "latest"
 
 
 # Request models
@@ -38,7 +37,7 @@ class PersonaConfig(BaseModel):
     data_source_id: str
     table: str
     persona_column: str
-    retained_columns: list[str]
+    retained_columns: dict[str, str | list[str]]
     filters: list[Filter]
     max_personas: int | None = None
 
@@ -107,15 +106,18 @@ class SimulationResponse(BaseModel):
 # Endpoints
 
 def hash_question(question: Question) -> str:
-    q_dict = question.model_dump(mode="json")
-    options_sorted = sorted(q_dict["options"], key=lambda x: x["label"])
-    options_json = json.dumps(options_sorted, sort_keys=True)
+    q_dict = question.model_dump(
+        include={"name", "type", "description", "options"},
+        mode="json"
+    )
 
-    payload = f"{q_dict['name']}{q_dict['type']}{q_dict['description']}{options_json}"
+    q_dict["options"] = sorted(q_dict["options"], key=lambda x: x["label"])
+
+    payload = json.dumps(q_dict, sort_keys=True)
     return sha256(payload.encode("utf-8")).hexdigest()
 
 
-def persona_simulation(payload: SimulationPayload):
+def persist_simulation(payload: SimulationPayload):
     config = payload.persona.model_dump(exclude={"filters"})
     filters = [f.model_dump() for f in payload.persona.filters]
 
@@ -127,7 +129,7 @@ def persona_simulation(payload: SimulationPayload):
         # 1. Insert the simulation into the database
         cursor = db.execute(
             """
-            INSERT INTO simulations (simulation_name, provider_name, model_name, prompt_version, config_json, persona_filters_json)
+            INSERT INTO simulations (name, provider_name, model_name, prompt_version, config_json, persona_filters_json)
             VALUES (?, ?, ?, ?, ?, ?)
             """,
             (payload.name, payload.provider, payload.model, CURRENT_PROMPT_VERSION, config_json, persona_filters_json)
@@ -168,7 +170,7 @@ def persona_simulation(payload: SimulationPayload):
                         criteria_json = json.dumps([option.model_dump() for option in question.options])
                         cursor = db.execute(
                             """
-                            INSERT INTO questions (question_name, question_type, instructions, criteria, is_saved)
+                            INSERT INTO questions (name, type, description, options, is_saved)
                             VALUES (?, ?, ?, ?, ?)
                             """,
                             (question.name, question.type, question.description, criteria_json, question.is_saved)
@@ -191,51 +193,51 @@ def persona_simulation(payload: SimulationPayload):
 @router.post("/", response_model=SimulationCreatedResponse)
 def create_simulation(payload: SimulationPayload, background_tasks: BackgroundTasks):
     # Get the simulation ID
-    simulation_id = persona_simulation(payload)
+    simulation_id = persist_simulation(payload)
 
     # Add the simulation to the background tasks
     background_tasks.add_task(run_simulation, simulation_id)
     return SimulationCreatedResponse(id=simulation_id)
 
 
-@router.get(f"/{id}", response_model=SimulationResponse)
-def get_simulation(id: int):
-    status_query = "SELECT status FROM simulations WHERE simulation_id = ?"
-    status = fetch_one(SIMULATION_DB_PATH, status_query, (id,))
+@router.get("/{simulation_id}", response_model=SimulationResponse)
+def get_simulation(simulation_id: int):
+    status_query = "SELECT status FROM simulations WHERE id = ?"
+    status = fetch_one(SIMULATION_DB_PATH, status_query, (simulation_id,))
 
     # Return 404 if simulation not found.
     if status is None:
         raise HTTPException(status_code=404, detail="Simulation not found")
 
-    status = status[0]
+    status = status["status"]
 
     # If simulation hasn't started yet, return queued.
     if status == "queued":
-        return SimulationResponse(id=id, status="queued")
+        return SimulationResponse(id=simulation_id, status="queued")
 
     # If simulation is running, return the number of pending and total personas.
     if status == "running":
         counts_query = """
             SELECT
-                COUNT(DISTINCT persona_id),
-                COUNT(DISTINCT CASE WHEN status = 'pending' THEN persona_id END)
+                COUNT(DISTINCT persona_id) as total_count,
+                COUNT(DISTINCT CASE WHEN status = 'pending' THEN persona_id END) as pending_count
             FROM simulation_persona_results
             WHERE simulation_id = ?
         """
-        counts = fetch_all(SIMULATION_DB_PATH, counts_query, (id,))
+        counts = fetch_one(SIMULATION_DB_PATH, counts_query, (simulation_id,))
 
-        return SimulationResponse(id=id, status="running", pending=counts[1], total_count=counts[0])
+        return SimulationResponse(id=simulation_id, status="running", pending=counts["pending_count"], total_count=counts["total_count"])
 
     # If simulation is a success, return the results.
-    if status[0] == "success":
+    if status == "success":
         results_query = """
             SELECT
                 scr.campaign_id,
                 c.name,
                 scr.question_id,
-                q.question_name,
-                q.question_type,
-                q.criteria,
+                q.name,
+                q.type,
+                q.options,
                 scr.response_json
             FROM simulation_complete_results scr
             JOIN campaigns c ON c.id = scr.campaign_id
@@ -243,7 +245,7 @@ def get_simulation(id: int):
             WHERE scr.simulation_id = ?
             ORDER BY scr.campaign_id, scr.question_id
         """
-        results = fetch_all(SIMULATION_DB_PATH, results_query, (id,))
+        results = fetch_all(SIMULATION_DB_PATH, results_query, (simulation_id,))
 
         campaign_results = {}
         for row in results:
@@ -252,7 +254,7 @@ def get_simulation(id: int):
             # Add new campaign to the results.
             if campaign_id not in campaign_results:
                 campaign_results[campaign_id] = {
-                    "campaign_id": campaign_id,
+                    "id": campaign_id,
                     "name": campaign_name,
                     "questions": []
                 }
@@ -276,7 +278,7 @@ def get_simulation(id: int):
             })
 
         return SimulationResponse(
-            id=id,
+            id=simulation_id,
             status="completed",
             results=list(campaign_results.values())
         )
@@ -284,6 +286,6 @@ def get_simulation(id: int):
     # If simulation is a failure, return the error.
     if status == "failure":
         # TODO: Implement simulation error storage and retrieval.
-        return SimulationResponse(id=id, status="failed")
+        return SimulationResponse(id=simulation_id, status="failed")
 
     raise HTTPException(status_code=500, detail=f"Unknown simulation status: {status}")
