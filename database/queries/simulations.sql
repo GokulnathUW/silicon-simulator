@@ -10,10 +10,10 @@ CREATE TABLE IF NOT EXISTS campaigns (
 
 CREATE TABLE IF NOT EXISTS questions (
     id INTEGER PRIMARY KEY,
-    question_name TEXT,
-    question_type TEXT,
-    instructions TEXT,
-    criteria TEXT,
+    name TEXT,
+    type TEXT,
+    description TEXT,
+    options TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     is_saved INTEGER NOT NULL DEFAULT 0 CHECK (is_saved IN (0, 1))
 );
@@ -27,8 +27,8 @@ CREATE TABLE IF NOT EXISTS campaign_questions (
 );
 
 CREATE TABLE IF NOT EXISTS simulations (
-    simulation_id INTEGER PRIMARY KEY,
-    simulation_name TEXT,
+    id INTEGER PRIMARY KEY,
+    name TEXT,
 
     -- Inference configuration
     provider_name TEXT NOT NULL,
@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS simulations (
     persona_filters_json TEXT NOT NULL,
 
     -- Execution
-    status TEXT NOT NULL DEFAULT 'pending',
+    status TEXT NOT NULL DEFAULT 'queued',
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     started_at TEXT,
     completed_at TEXT
@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS simulations (
 CREATE TABLE IF NOT EXISTS simulation_persona_results (
     simulation_id INTEGER NOT NULL,
     persona_id INTEGER NOT NULL,
+    campaign_id INTEGER NOT NULL,
     question_id INTEGER NOT NULL,
 
     status TEXT NOT NULL DEFAULT 'pending',
@@ -57,10 +58,18 @@ CREATE TABLE IF NOT EXISTS simulation_persona_results (
     started_at TEXT NOT NULL DEFAULT (datetime('now')),
     completed_at TEXT,
 
-    PRIMARY KEY (simulation_id, persona_id, question_id),
-    FOREIGN KEY (simulation_id) REFERENCES simulations (simulation_id),
-    FOREIGN KEY (persona_id) REFERENCES personas (persona_id),
+    PRIMARY KEY (simulation_id, persona_id, campaign_id, question_id),
+    FOREIGN KEY (campaign_id) REFERENCES campaigns (id),
+    FOREIGN KEY (simulation_id) REFERENCES simulations (id),
     FOREIGN KEY (question_id) REFERENCES questions (id)
+);
+
+CREATE TABLE IF NOT EXISTS simulation_personas (
+    simulation_id INTEGER NOT NULL,
+    persona_id INTEGER NOT NULL,
+    attributes_json TEXT NOT NULL,
+    PRIMARY KEY (simulation_id, persona_id),
+    FOREIGN KEY (simulation_id) REFERENCES simulations(id)
 );
 
 CREATE TABLE IF NOT EXISTS simulation_complete_results (
@@ -75,7 +84,7 @@ CREATE TABLE IF NOT EXISTS simulation_complete_results (
     completed_at TEXT,
 
     PRIMARY KEY (simulation_id, campaign_id, question_id),
-    FOREIGN KEY (simulation_id) REFERENCES simulations (simulation_id),
+    FOREIGN KEY (simulation_id) REFERENCES simulations (id),
     FOREIGN KEY (campaign_id) REFERENCES campaigns (id),
     FOREIGN KEY (question_id) REFERENCES questions (id)
 );
@@ -84,6 +93,6 @@ CREATE TABLE IF NOT EXISTS simulation_campaigns (
     simulation_id INTEGER NOT NULL,
     campaign_id INTEGER NOT NULL,
     PRIMARY KEY (simulation_id, campaign_id),
-    FOREIGN KEY (simulation_id) REFERENCES simulations (simulation_id),
+    FOREIGN KEY (simulation_id) REFERENCES simulations (id),
     FOREIGN KEY (campaign_id) REFERENCES campaigns (id)
 );

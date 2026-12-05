@@ -7,12 +7,12 @@ from typing import Any
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Connection
 
-
 @contextmanager
 def connect_sqlite(db_path: str | Path) -> Iterator[sqlite3.Connection]:
     """Open a SQLite connection with foreign key enforcement enabled."""
     path = Path(db_path).expanduser().resolve()
     conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
 
     try:
         conn.execute("PRAGMA foreign_keys = ON")
@@ -44,6 +44,10 @@ def connect_sqlalchemy(db_path: str | Path) -> Iterator[Connection]:
 def quote_identifier(identifier: str) -> str:
     """Safely quote a SQLite table or column name."""
     return '"' + identifier.replace('"', '""') + '"'
+
+def get_db_path(data_source_id: str) -> Path:
+    # TODO: Make this more robust. Maybe use a config file?
+    return Path(f"data/{data_source_id}.db")
 
 
 
