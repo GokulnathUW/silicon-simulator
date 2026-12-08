@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from database.utils import check_if_table_exists, connect_sqlite
+from database.utils import check_if_table_exists, fetch_all
 from prompts.system_prompt import SYSTEM_PROMPT
 
 
@@ -18,7 +18,7 @@ def _check_limit(limit: int | None) -> None:
 
 
 def prepare_filters(
-    filters: str | list[dict[str, object]] | None,
+    filters: list[dict[str, object]] | None,
 ) -> tuple[list[str], list[object]]:
     """Return the SQL conditions and parameters for the persona filters."""
     clauses: list[str] = []
@@ -26,7 +26,7 @@ def prepare_filters(
     if not filters:
         return clauses, params
     for item in filters:
-        column = item["columns"]
+        column = item["column"]
         filter_type = item["type"]
         values = item["values"]
         if filter_type == "single_select":
@@ -44,16 +44,20 @@ def prepare_filters(
 
 
 def prepare_personas_and_rows(
-    personas_df: pd.DataFrame, id_column: str, persona_column: str
+    persona_rows: list[sqlite3.Row], id_column: str, persona_column: str
 ) -> tuple[dict[object, str], dict[object, dict[str, object]]]:
     """Return persona text and the result row for each persona, both keyed by persona id."""
-    renamed = personas_df.rename(columns={id_column: "persona_id"})
-    personas = {row["persona_id"]: row[persona_column] for _, row in renamed.iterrows()}
-    rows = {
-        row["persona_id"]: row
-        for row in renamed.drop(columns=[persona_column]).to_dict(orient="records")
-    }
-    return personas, rows
+    
+    personas = [
+        {
+            "id": row[id_column],
+            "persona": row[persona_column],
+            "attributes": {k: row[k] for k in row.keys() if k not in [id_column, persona_column]}
+        }
+        for row in persona_rows
+    ]
+
+    return personas
 
 
 def persona_query(
@@ -70,8 +74,8 @@ def persona_query(
         raise TypeError("selected_columns needs id and persona_column")
 
     # Prepare the output columns
-    output_columns = list({id_column, persona_column, *other_columns})
-    quoted_output = ", ".join(f'"{name}"' for name in output_columns)
+    output_columns = [id_column, persona_column, *other_columns]
+    quoted_output = ", ".join(f'"{name}"' for name in output_columns if name is not None)
 
     # Prepare the filters
     clauses, params = prepare_filters(filters)
@@ -108,50 +112,37 @@ def fetch_personas(
 
     # Load the personas
     sql, params = persona_query(table_name, filters, selected_columns, limit)
-    with connect_sqlite(db_path) as conn:
-        persona_page = pd.read_sql_query(sql, conn, params=params)
+    personas = fetch_all(db_path, sql, params)
 
-    return prepare_personas_and_rows(persona_page, id_column, persona_column)
+    return prepare_personas_and_rows(personas, id_column, persona_column)
 
+def fetch_questions(
+    db_path: str | Path,
+    simulation_id: int,
+) -> list[dict[str, object]]:
+    """Return the questions for a campaign."""
+    
+    sql = """
+    SELECT q.id, q.name, q.description, q.type, q.options, cq.campaign_id
+    FROM questions q
+    INNER JOIN campaign_questions cq ON q.id = cq.question_id
+    INNER JOIN simulation_campaigns sc ON cq.campaign_id = sc.campaign_id
+    WHERE sc.simulation_id = ?
+    """
+    questions = fetch_all(db_path, sql, (simulation_id,))
+    return questions
 
-def prepare_campaign_info(
-    conn: sqlite3.Connection,
-    campaigns: list[dict[str, object]],
-) -> pd.DataFrame:
-    """Return the campaign rows for this simulation."""
+def fetch_campaigns(
+    db_path: str | Path,
+    simulation_id: int,
+) -> list[dict[str, object]]:
+    """Return the campaigns for a simulation."""
+    query = """
+    SELECT c.id, c.name, c.description
+    FROM campaigns c
+    INNER JOIN simulation_campaigns sc ON c.id = sc.campaign_id
+    WHERE sc.simulation_id = ?
+    """
 
-    next_campaign_id = conn.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM campaigns").fetchone()[0]
-
-    # Generate new campaign ids for unsaved campaigns
-    for campaign in campaigns:
-        if campaign["is_saved"] != 1:
-            campaign["id"] = next_campaign_id
-            next_campaign_id += 1
-
-    # Build the campaign dataframe
-    return pd.DataFrame(campaigns)
-
-
-def prepare_question_info(
-    conn: sqlite3.Connection,
-    campaigns: list[dict[str, object]],
-) -> pd.DataFrame:
-    """Return the question rows for this simulation."""
-
-    # All questions
-    questions = [
-        (campaign["id"], question)
-        for campaign in campaigns
-        for question in campaign["questions"]
-    ]
-
-    next_question_id = conn.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM questions").fetchone()[0]
-
-    # Generate new question ids for unsaved questions
-    for _, question in questions:
-        if question["is_saved"] != 1:
-            question["id"] = next_question_id
-        next_question_id += 1
-
-    # Build the question dataframe
-    return pd.DataFrame(questions)
+    campaigns = fetch_all(db_path, query, (simulation_id,))
+    return campaigns
