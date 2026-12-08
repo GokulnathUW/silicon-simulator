@@ -8,6 +8,17 @@ app = FastAPI(
     version="0.1.0",
 )
 
+from fastapi.middleware.cors import CORSMiddleware
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:8080",
+                   "https://id-preview--a68fb8c9-6351-4f69-8bde-b1a54560538a.lovable.app"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
 # Saving a campaign
 app.include_router(campaigns.router)
 

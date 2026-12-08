@@ -4,8 +4,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import create_engine, event
-from sqlalchemy.engine import Connection
+import aiosqlite
+
 
 @contextmanager
 def connect_sqlite(db_path: str | Path) -> Iterator[sqlite3.Connection]:
@@ -25,30 +25,14 @@ def connect_sqlite(db_path: str | Path) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
-@contextmanager
-def connect_sqlalchemy(db_path: str | Path) -> Iterator[Connection]:
-    """Open a SQLAlchemy connection with foreign key enforcement enabled."""
-    path = Path(db_path).expanduser().resolve()
-    engine = create_engine(f"sqlite:///{path}")
-
-    @event.listens_for(engine, "connect")
-    def enable_foreign_keys(dbapi_connection, _record):
-        dbapi_connection.execute("PRAGMA foreign_keys = ON")
-
-    try:
-        with engine.begin() as conn:
-            yield conn
-    finally:
-        engine.dispose()
-
 def quote_identifier(identifier: str) -> str:
     """Safely quote a SQLite table or column name."""
     return '"' + identifier.replace('"', '""') + '"'
 
+
 def get_db_path(data_source_id: str) -> Path:
     # TODO: Make this more robust. Maybe use a config file?
     return Path(f"data/{data_source_id}.db")
-
 
 
 def check_if_table_exists(db_path: Path, table: str) -> bool:
@@ -81,6 +65,28 @@ def execute_query(
             conn.executemany(query, parameters)
         else:
             conn.execute(query, parameters)
+
+
+async def execute_query_async(
+    db_path: Path,
+    query: str,
+    parameters: Sequence[Any] = (),
+    *,
+    many: bool = False,
+) -> None:
+    """Execute a SQL statement without blocking the event loop."""
+    path = Path(db_path).expanduser().resolve()
+    async with aiosqlite.connect(path) as connection:
+        await connection.execute("PRAGMA foreign_keys = ON")
+        try:
+            if many:
+                await connection.executemany(query, parameters)
+            else:
+                await connection.execute(query, parameters)
+            await connection.commit()
+        except Exception:
+            await connection.rollback()
+            raise
 
 
 def fetch_one(
@@ -124,4 +130,9 @@ def insert_to_table(
         if replace:
             execute_query(db_path, f'DELETE FROM "{table}"')
 
-        execute_query(db_path, f'INSERT INTO "{table}" ({column_names}) VALUES ({placeholders})', rows, many=True)
+        execute_query(
+            db_path,
+            f'INSERT INTO "{table}" ({column_names}) VALUES ({placeholders})',
+            rows,
+            many=True,
+        )

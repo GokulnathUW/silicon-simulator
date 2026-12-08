@@ -5,6 +5,8 @@
 from typing import Any
 import json
 import sqlite3
+from pathlib import Path
+import time
 from hashlib import sha256
 
 from fastapi import APIRouter, HTTPException, BackgroundTasks
@@ -13,7 +15,7 @@ from pydantic import BaseModel
 import dotenv
 dotenv.load_dotenv()
 
-from database.utils import fetch_one, fetch_all
+from database.utils import fetch_one, fetch_all, connect_sqlite
 from simulator.orchestrator import run_simulation
 
 from api.config import SIMULATION_DB_PATH
@@ -21,6 +23,7 @@ from api.config import SIMULATION_DB_PATH
 router = APIRouter(prefix="/simulations", tags=["Simulations"])
 
 CURRENT_PROMPT_VERSION = "latest"
+SIMULATION_TABLES_SQL = Path(__file__).resolve().parents[2] / "database" / "queries" / "simulations.sql"
 
 
 # Request models
@@ -33,11 +36,15 @@ class Filter(BaseModel):
     values: list[Any] | None = None
 
 
+class RetainedColumns(BaseModel):
+    primary_key: str
+    columns: list[str]
+
 class PersonaConfig(BaseModel):
     data_source_id: str
     table: str
     persona_column: str
-    retained_columns: dict[str, str | list[str]]
+    retained_columns: RetainedColumns
     filters: list[Filter]
     max_personas: int | None = None
 
@@ -125,75 +132,87 @@ def persist_simulation(payload: SimulationPayload):
     persona_filters_json = json.dumps(filters)
 
     new_questions = {} # Hash-based lookup for copy-pasted questions.
-    with sqlite3.connect(SIMULATION_DB_PATH) as db:
-        # 1. Insert the simulation into the database
-        cursor = db.execute(
-            """
-            INSERT INTO simulations (name, provider_name, model_name, prompt_version, config_json, persona_filters_json)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (payload.name, payload.provider, payload.model, CURRENT_PROMPT_VERSION, config_json, persona_filters_json)
-        )
-        simulation_id = cursor.lastrowid
+    try:
+        with connect_sqlite(SIMULATION_DB_PATH) as db:
+            # 0. Create the simulation tables when they are not already there.
+            db.executescript(SIMULATION_TABLES_SQL.read_text())
 
-        # 2. Insert new campaigns and link all campaigns to simulation
-        for campaign in payload.campaigns:
-            if campaign.is_new:
-                # Insert new campaign into the database
-                cursor = db.execute(
-                    """
-                    INSERT INTO campaigns (name, description, is_saved)
-                    VALUES (?, ?, ?)
-                    """,
-                    (campaign.name, campaign.description, campaign.is_saved)
-                )
-                campaign_id = cursor.lastrowid
-            else:
-                if campaign.id is None:
-                    raise HTTPException(status_code=422, detail="An existing campaign must have an ID.")
-                campaign_id = campaign.id
-
-            # Link campaign to simulation
+            # 1. Insert the simulation into the database
             cursor = db.execute(
-                "INSERT INTO simulation_campaigns (simulation_id, campaign_id) VALUES (?, ?)",
-                (simulation_id, campaign_id)
+                """
+                INSERT INTO simulations (name, provider_name, model_name, prompt_version, config_json, persona_filters_json)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (payload.name, payload.provider, payload.model, CURRENT_PROMPT_VERSION, config_json, persona_filters_json)
             )
+            simulation_id = cursor.lastrowid
 
-            # 3. Insert new questions and link all questions to campaign
-            for question in campaign.questions:
-                # Insert new question into the database
-                if question.is_new:
-                    question_hash = hash_question(question)
-                    if question_hash in new_questions:
-                        question_id = new_questions[question_hash]
-                    else:
-                        criteria_json = json.dumps([option.model_dump() for option in question.options])
-                        cursor = db.execute(
-                            """
-                            INSERT INTO questions (name, type, description, options, is_saved)
-                            VALUES (?, ?, ?, ?, ?)
-                            """,
-                            (question.name, question.type, question.description, criteria_json, question.is_saved)
-                        )
-                        question_id = cursor.lastrowid
-                        new_questions[question_hash] = question_id
+            # 2. Insert new campaigns and link all campaigns to simulation
+            for campaign in payload.campaigns:
+                if campaign.is_new:
+                    # Insert new campaign into the database
+                    cursor = db.execute(
+                        """
+                        INSERT INTO campaigns (name, description, is_saved)
+                        VALUES (?, ?, ?)
+                        """,
+                        (campaign.name, campaign.description, campaign.is_saved)
+                    )
+                    campaign_id = cursor.lastrowid
                 else:
-                    if question.id is None:
-                        raise HTTPException(status_code=422, detail="An existing question must have an ID.")
-                    question_id = question.id
+                    if campaign.id is None:
+                        raise HTTPException(status_code=422, detail="An existing campaign must have an ID.")
+                    campaign_id = campaign.id
 
-                # Link question to campaign
+                # Link campaign to simulation
                 cursor = db.execute(
-                    "INSERT INTO campaign_questions (campaign_id, question_id) VALUES (?, ?)",
-                    (campaign_id, question_id)
+                    "INSERT INTO simulation_campaigns (simulation_id, campaign_id) VALUES (?, ?)",
+                    (simulation_id, campaign_id)
                 )
+
+                # 3. Insert new questions and link all questions to campaign
+                for question in campaign.questions:
+                    # Insert new question into the database
+                    if question.is_new:
+                        question_hash = hash_question(question)
+                        if question_hash in new_questions:
+                            question_id = new_questions[question_hash]
+                        else:
+                            criteria_json = json.dumps([option.model_dump() for option in question.options])
+                            cursor = db.execute(
+                                """
+                                INSERT INTO questions (name, type, description, options, is_saved)
+                                VALUES (?, ?, ?, ?, ?)
+                                """,
+                                (question.name, question.type, question.description, criteria_json, question.is_saved)
+                            )
+                            question_id = cursor.lastrowid
+                            new_questions[question_hash] = question_id
+                    else:
+                        if question.id is None:
+                            raise HTTPException(status_code=422, detail="An existing question must have an ID.")
+                        question_id = question.id
+
+                    # Link question to campaign
+                    cursor = db.execute(
+                        "INSERT INTO campaign_questions (campaign_id, question_id) VALUES (?, ?)",
+                        (campaign_id, question_id)
+                    )
+    except Exception as e:
+        raise e
 
     return simulation_id
 
 @router.post("/", response_model=SimulationCreatedResponse)
 def create_simulation(payload: SimulationPayload, background_tasks: BackgroundTasks):
     # Get the simulation ID
-    simulation_id = persist_simulation(payload)
+    print(f"Creating simulation with payload: {payload.model_dump_json()}")
+    try:
+        print("Creating simulation")
+        simulation_id = persist_simulation(payload)
+        print(f"Simulation created with ID: {simulation_id}")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error creating simulation: {e}")
 
     # Add the simulation to the background tasks
     background_tasks.add_task(run_simulation, simulation_id)
@@ -202,6 +221,8 @@ def create_simulation(payload: SimulationPayload, background_tasks: BackgroundTa
 
 @router.get("/{simulation_id}", response_model=SimulationResponse)
 def get_simulation(simulation_id: int):
+    time.sleep(10)
+    return SimulationResponse(id=simulation_id, status="completed", results=[])
     status_query = "SELECT status FROM simulations WHERE id = ?"
     status = fetch_one(SIMULATION_DB_PATH, status_query, (simulation_id,))
 

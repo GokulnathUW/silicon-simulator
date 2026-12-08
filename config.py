@@ -7,6 +7,9 @@ from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent
 
+SIMULATION_DB_PATH = Path("data") / "simulations.db"
+MODEL_INFO_DB_PATH = Path("data") / "models.db"
+
 
 def load_env() -> None:
     """Load .env from the repository root into the process environment."""
