@@ -21,6 +21,9 @@ def test_db_path():
 
     with connect_sqlite(TEST_DB_PATH) as conn:
         conn.executescript(SIMULATION_TABLES_SQL.read_text())
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(simulations)")}
+        if "error_message" not in columns:
+            conn.execute("ALTER TABLE simulations ADD COLUMN error_message TEXT")
 
     yield TEST_DB_PATH
 

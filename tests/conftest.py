@@ -1,15 +1,6 @@
-"""Fixtures shared by pipeline tests."""
+"""Settings required before the inference modules are imported."""
 
-from pathlib import Path
+import os
 
-import pytest
-
-from tests.helpers import apply_simulation_schema
-
-
-@pytest.fixture
-def simulation_db(tmp_path: Path) -> Path:
-    """Return a database that already has the simulation tables."""
-    path = tmp_path / "sim.db"
-    apply_simulation_schema(path)
-    return path
+# The TypeSafe runner reads this name while the module is imported.
+os.environ.setdefault("RATIO_QUEUE_LENGTH", "2")

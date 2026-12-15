@@ -10,19 +10,33 @@ def test_create_simulation(client, test_db_path, monkeypatch):
         simulations_route, "SIMULATION_DB_PATH", test_db_path
     )
 
+
+# class Filter(BaseModel):
+#     column: str
+#     type: str
+#     min: int | float | None = None
+#     max: int | float | None = None
+#     values: list[Any] | None = None
+
     payload = {
         "name": "API Integration Test",
         "provider": "jev",
         "model": "test-model",
         "persona": {
-            "data_source_id": "personas",
+            "data_source_id": "persona",
             "table": "personas",
             "persona_column": "persona_summary",
             "retained_columns": {
-                "demographics": ["age", "gender"],
-                "behavior": ["persona_summary"]
+                "primary_key": "persona_id",
+                "columns": ["age_band", "gender"],
             },
-            "filters": [],
+            "filters": [
+                {
+                    "column": "gender",
+                    "type": "single_select",
+                    "values": ["Female"]
+                }
+            ],
             "max_personas": 2
         },
         "campaigns": [
@@ -137,6 +151,47 @@ def test_get_simulation(client, test_db_path, monkeypatch):
     result = response.json()
     assert result["id"] == simulation_id
     assert result["status"] == "queued"
+
+
+def test_get_failed_simulation(client, test_db_path, monkeypatch):
+    """Return the stored error when a simulation has failed."""
+    monkeypatch.setattr(
+        simulations_route, "SIMULATION_DB_PATH", test_db_path
+    )
+
+    with sqlite3.connect(test_db_path) as db:
+        cursor = db.execute(
+            """
+            INSERT INTO simulations (
+                name,
+                provider_name,
+                model_name,
+                prompt_version,
+                persona_filters_json,
+                status,
+                error_message
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "Failed simulation",
+                "jev",
+                "test-model",
+                "v0",
+                "{}",
+                "failed",
+                "Data source not found",
+            ),
+        )
+        simulation_id = cursor.lastrowid
+
+    response = client.get(f"/simulations/{simulation_id}")
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["id"] == simulation_id
+    assert result["status"] == "failed"
+    assert result["error"] == "Data source not found"
 
 
 def test_get_simulation_not_found(client, test_db_path, monkeypatch):
