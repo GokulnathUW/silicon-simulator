@@ -4,7 +4,7 @@ import json
 from collections.abc import Mapping, Sequence
 
 from prompts.system_prompt import SYSTEM_PROMPT
-from simulator.inference.utils import remove_empty_keys
+from simulator.result_writer import remove_empty_keys
 
 
 def prepare_state(

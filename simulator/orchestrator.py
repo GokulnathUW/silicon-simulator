@@ -1,11 +1,18 @@
-from database.utils import get_db_path, connect_sqlite, execute_query, fetch_one
+from database.utils import (
+    get_db_path,
+    connect_sqlite,
+    execute_query,
+    fetch_one,
+)
+
 from simulator.inference.openai import run_simulation_with_openai
 from simulator.inference.typesafe import run_simulation_with_typesafe
+
 from simulator.user_inputs import fetch_personas, fetch_questions, fetch_campaigns
+from simulator.result_writer import aggregate_final_results
+
 from config import SIMULATION_DB_PATH
 import json
-import asyncio
-from datetime import datetime
 
 # SIMULATION_DB_PATH = "data/tests.db"
 # Coordinates the entire pipeline
@@ -96,6 +103,7 @@ async def run_simulation(simulation_id: int) -> None:
             raise ValueError(f"Invalid provider name: {provider_name}")
 
         # 9. Write aggregated results to database
+        results = aggregate_final_results(simulation_id) # TODO: Implement this function
 
         # 11. Save persona snapshot to database
         persona_snapshot_query = "INSERT INTO simulation_personas (simulation_id, persona_id, attributes_json) VALUES (?, ?, ?)"
@@ -111,7 +119,7 @@ async def run_simulation(simulation_id: int) -> None:
     except Exception as e:
         print(e)
         # Mark simulation as failed
-        mark_simulation_failed(simulation_id)
+        mark_simulation_failed(simulation_id, str(e))
         raise e
 
 # Updates simulation status
@@ -151,15 +159,14 @@ def mark_simulation_succeeded(simulation_id: int, model_name: str, metrics: dict
         (params["success_rate"], params["input_tokens"], params["output_tokens"], params["cache"], params["total_time_seconds"], simulation_id),
         )
 
-def mark_simulation_failed(simulation_id: int) -> None:
-    execute_query(SIMULATION_DB_PATH, "UPDATE simulations SET status = 'failed', completed_at = datetime('now') WHERE id = ?", (simulation_id))
-
-
-
-    # -- Metadata
-    # input_tokens INTEGER,
-    # output_tokens INTEGER,
-    # cache TEXT NOT NULL DEFAULT 'none',
-    # success_rate REAL NOT NULL DEFAULT 0,
-    # -- estimated_cost REAL,
-    # total_time_seconds REAL NOT NULL DEFAULT 0,
+def mark_simulation_failed(simulation_id: int, error_message: str) -> None:
+    """Store a simulation failure and its error message."""
+    execute_query(
+        SIMULATION_DB_PATH,
+        """
+        UPDATE simulations
+        SET status = 'failed', error_message = ?, completed_at = datetime('now')
+        WHERE id = ?
+        """,
+        (error_message, simulation_id),
+    )

@@ -12,12 +12,14 @@ from config import setting
 from simulator.inference.typesafe import get_typesafe_client
 from simulator.inference.typesafe.model_inputs import prepare_questions, prepare_state
 from simulator.inference.typesafe.results import parse_response
-from simulator.inference.utils import persist_failed_results, persist_persona_results
+from simulator.result_writer import persist_failed_results, persist_persona_results
 
 # Respect TypeSafe's rate limit.
 _MAX_REQUESTS_PER_SECOND = int(setting("TYPESAFE_MAX_REQUESTS_PER_SECOND"))
-_request_limiter = AsyncLimiter(_MAX_REQUESTS_PER_SECOND, 1)
-_MAX_QUEUE_LENGTH = _MAX_REQUESTS_PER_SECOND * 2
+_RETRY_FACTOR = float(setting("TYPESAFE_RETRY_FACTOR"))
+
+_request_limiter = AsyncLimiter(_MAX_REQUESTS_PER_SECOND * _RETRY_FACTOR, 1)
+_MAX_QUEUE_LENGTH = _MAX_REQUESTS_PER_SECOND * int(setting("RATIO_QUEUE_LENGTH"))
 
 _POLL_SECONDS = int(setting("TYPESAFE_POLL_SECONDS"))
 

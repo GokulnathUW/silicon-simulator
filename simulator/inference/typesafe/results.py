@@ -1,5 +1,7 @@
 """Read a finished TypeSafe response."""
 
+import json
+
 from typesafe_sdk import SystemOneResponse
 
 
@@ -13,6 +15,11 @@ def parse_response(
     Question ids are the names used when the request was submitted.
     """
     return [
-        (str(persona_id), str(campaign_id), question_id, answer.model_dump_json())
+        (
+            str(persona_id),
+            str(campaign_id),
+            question_id,
+            json.dumps({"response": answer.model_dump(exclude={"type"}, mode="json")}),
+        )
         for question_id, answer in response.answers.items()
     ]
