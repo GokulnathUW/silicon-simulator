@@ -6,7 +6,6 @@ from typing import Any
 import json
 import sqlite3
 from pathlib import Path
-import time
 from hashlib import sha256
 
 from fastapi import APIRouter, HTTPException, BackgroundTasks
@@ -136,6 +135,11 @@ def persist_simulation(payload: SimulationPayload):
         with connect_sqlite(SIMULATION_DB_PATH) as db:
             # 0. Create the simulation tables when they are not already there.
             db.executescript(SIMULATION_TABLES_SQL.read_text())
+            columns = {
+                row["name"] for row in db.execute("PRAGMA table_info(simulations)")
+            }
+            if "error_message" not in columns:
+                db.execute("ALTER TABLE simulations ADD COLUMN error_message TEXT")
 
             # 1. Insert the simulation into the database
             cursor = db.execute(
@@ -221,8 +225,6 @@ def create_simulation(payload: SimulationPayload, background_tasks: BackgroundTa
 
 @router.get("/{simulation_id}", response_model=SimulationResponse)
 def get_simulation(simulation_id: int):
-    time.sleep(10)
-    return SimulationResponse(id=simulation_id, status="completed", results=[])
     status_query = "SELECT status FROM simulations WHERE id = ?"
     status = fetch_one(SIMULATION_DB_PATH, status_query, (simulation_id,))
 
@@ -305,8 +307,13 @@ def get_simulation(simulation_id: int):
         )
 
     # If simulation is a failure, return the error.
-    if status == "failure":
-        # TODO: Implement simulation error storage and retrieval.
-        return SimulationResponse(id=simulation_id, status="failed")
+    if status == "failed":
+        error_row = fetch_one(
+            SIMULATION_DB_PATH,
+            "SELECT error_message FROM simulations WHERE id = ?",
+            (simulation_id,),
+        )
+        error = None if error_row is None else error_row["error_message"]
+        return SimulationResponse(id=simulation_id, status="failed", error=error)
 
     raise HTTPException(status_code=500, detail=f"Unknown simulation status: {status}")

@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS simulations (
     success_rate REAL NOT NULL DEFAULT 0,
     -- estimated_cost REAL,
     total_time_seconds REAL NOT NULL DEFAULT 0,
+    error_message TEXT
 );
 
 CREATE TABLE IF NOT EXISTS simulation_persona_results (
