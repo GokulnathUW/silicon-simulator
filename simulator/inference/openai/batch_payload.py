@@ -60,11 +60,13 @@ def build_prompt(
     raw_options = question["options"]
     options_text = get_options_text(raw_options)
 
+
     persona_text = f"Persona:\n{persona['persona']}"
     campaign_text = f"Campaign:\n{campaign['description']}"
     question_text = f"Question:\n{question['description']}\nOptions:\n{options_text}"
 
     if explicit_cache:
+        prefix = "1. " if not prompt_cache_key else "2. "
         prompt: dict[str, object] = {
             "prompt_cache_options": {"mode": "explicit"},
             "input": [
@@ -73,7 +75,7 @@ def build_prompt(
                     "content": [
                         {
                             "type": "input_text",
-                            "text": SYSTEM_PROMPT,
+                            "text": prefix + SYSTEM_PROMPT,
                             "prompt_cache_breakpoint": {"mode": "explicit"},
                         },
                         {

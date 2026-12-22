@@ -1,3 +1,4 @@
+import asyncio
 import json
 import random
 import re
@@ -5,15 +6,13 @@ from pathlib import Path
 
 import pandas as pd
 
-from config import setting_path
+from config import SIMULATION_DB_PATH
 from database.utils import connect_sqlite
-from simulator.inference import run_openai_inference, run_inference, run_jev_calls
-from simulator.model_inputs import create_instructions, create_state
 from simulator.user_inputs import fetch_personas
-from simulator.run import parse_model_response
 
 ROOT = Path(__file__).resolve().parents[1]
-EVAL_TABLES = ROOT / "sql" / "eval_tables.sql"
+SIMULATION_TABLES = ROOT / "database" / "queries" / "simulations.sql"
+EVAL_TABLES = ROOT / "database" / "queries" / "eval_tables.sql"
 MAX_SUB_ITEMS = 2
 SAMPLE_SEED = 30
 
@@ -21,17 +20,31 @@ SAMPLE_SEED = 30
 def collect_personas(
     db_path: str | Path,
     table_name: str,
-    filters: str | list[dict[str, object]],
+    filters: list[dict[str, object]] | None,
     selected_columns: dict[str, object],
     limit: int | None = None,
-) -> tuple[dict[str, str], dict[str, dict[str, object]]]:
-    """Return persona text and attribute rows, both keyed by persona id."""
+) -> list[dict[str, object]]:
+    """Return personas, each with an id, persona text, and attributes."""
     return fetch_personas(
         db_path,
         table_name,
         filters,
         selected_columns,
         limit,
+    )
+
+
+def persona_frame(personas: list[dict[str, object]]) -> pd.DataFrame:
+    """Return a persona table with persona_id, persona_summary, and attributes."""
+    return pd.DataFrame(
+        [
+            {
+                "persona_id": str(persona["id"]),
+                **persona["attributes"],
+                "persona_summary": str(persona["persona"]),
+            }
+            for persona in personas
+        ]
     )
 
 
@@ -97,9 +110,7 @@ def _questions_from_rows(
             criteria: object = options
         else:
             model_type = "choice"
-            criteria = {
-                option: option for option in options
-            }  # create_instructions remove empty keys
+            criteria = {option: option for option in options}
 
         questions.append(
             {
@@ -191,6 +202,223 @@ def calculate_accuracy(
     return 1 - abs(model_answer - human_answer) / answer_range
 
 
+def _option_list(criteria: object) -> list[dict[str, object]]:
+    """Return answer options in the shape the async runners expect."""
+    if isinstance(criteria, dict):
+        return [{"label": str(label)} for label in criteria]
+    if not isinstance(criteria, list):
+        return []
+    options: list[dict[str, object]] = []
+    for item in criteria:
+        if isinstance(item, dict):
+            options.append(item if "label" in item else {"label": str(item)})
+        else:
+            options.append({"label": str(item)})
+    return options
+
+
+def _answer_options(criteria: object) -> list[str]:
+    """Return option labels in the order used for accuracy."""
+    return [str(option["label"]) for option in _option_list(criteria)]
+
+
+def prepare_model_inputs(
+    personas: list[dict[str, object]],
+    questions: list[dict[str, object]],
+) -> tuple[
+    list[dict[str, object]],
+    list[dict[str, object]],
+    list[dict[str, object]],
+    dict[int, dict[str, object]],
+]:
+    """Return runner personas, campaigns, questions, and the eval question for each question id."""
+    runner_personas = [
+        {"id": persona["id"], "persona": persona["persona"]} for persona in personas
+    ]
+    campaigns: list[dict[str, object]] = []
+    seen_campaigns: set[int] = set()
+    runner_questions: list[dict[str, object]] = []
+    questions_by_id: dict[int, dict[str, object]] = {}
+    for question_id, question in enumerate(questions, start=1):
+        campaign_id = int(question["campaign_id"])
+        if campaign_id not in seen_campaigns:
+            seen_campaigns.add(campaign_id)
+            campaigns.append(
+                {
+                    "id": campaign_id,
+                    "description": question.get("campaign") or "",
+                }
+            )
+        questions_by_id[question_id] = question
+        runner_questions.append(
+            {
+                "id": question_id,
+                "campaign_id": campaign_id,
+                "description": question["instructions"],
+                "type": question["question_type"],
+                "options": _option_list(question.get("criteria")),
+            }
+        )
+    return runner_personas, campaigns, runner_questions, questions_by_id
+
+
+def _ensure_simulation_rows(
+    model_name: str,
+    campaigns: list[dict[str, object]],
+    questions: list[dict[str, object]],
+) -> int:
+    """Insert the rows the async runners reference and return the new simulation id."""
+    provider_name = "openai" if model_name.startswith("gpt") else "typesafe"
+    SIMULATION_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with connect_sqlite(SIMULATION_DB_PATH) as conn:
+        conn.executescript(SIMULATION_TABLES.read_text())
+        simulation_id = conn.execute(
+            "SELECT COALESCE(MAX(id), 0) + 1 FROM simulations"
+        ).fetchone()[0]
+        conn.execute(
+            """
+            INSERT INTO simulations (
+                id, name, provider_name, model_name, prompt_version, persona_filters_json
+            ) VALUES (?, 'eval', ?, ?, 'eval', '[]')
+            """,
+            (simulation_id, provider_name, model_name),
+        )
+        conn.executemany(
+            "INSERT OR IGNORE INTO campaigns (id, description) VALUES (?, ?)",
+            [(campaign["id"], campaign["description"]) for campaign in campaigns],
+        )
+        conn.executemany(
+            """
+            INSERT OR IGNORE INTO questions (id, name, type, description, options)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    question["id"],
+                    str(question["id"]),
+                    question["type"],
+                    question["description"],
+                    json.dumps(question["options"]),
+                )
+                for question in questions
+            ],
+        )
+    return simulation_id
+
+
+def _read_prediction(
+    model_name: str,
+    question_type: str,
+    response_json: str,
+) -> tuple[object, str | None, str | None]:
+    """Return the predicted answer, reason, and probability JSON from a stored response."""
+    stored = json.loads(response_json)
+    if model_name.startswith("gpt"):
+        return stored.get("response"), stored.get("reason"), None
+
+    answer = stored.get("response", stored)
+    if not isinstance(answer, dict):
+        return answer, None, None
+    probabilities = answer.get("probabilities")
+    encoded = None
+    if isinstance(probabilities, dict):
+        encoded = json.dumps(
+            {str(level): value for level, value in probabilities.items()}
+        )
+    if question_type == "score":
+        return answer.get("score"), None, encoded
+    if "choice" in answer:
+        return answer.get("choice"), None, encoded
+    return answer.get("noul"), None, encoded
+
+
+def _load_stored_answers(simulation_id: int) -> dict[tuple[str, int], str]:
+    """Return completed response JSON keyed by persona id and question id."""
+    with connect_sqlite(SIMULATION_DB_PATH) as conn:
+        rows = conn.execute(
+            """
+            SELECT persona_id, question_id, response_json
+            FROM simulation_persona_results
+            WHERE simulation_id = ? AND status = 'complete' AND response_json IS NOT NULL
+            """,
+            (simulation_id,),
+        ).fetchall()
+    return {
+        (str(persona_id), int(question_id)): response_json
+        for persona_id, question_id, response_json in rows
+    }
+
+
+async def _run_model(
+    simulation_id: int,
+    model_name: str,
+    personas: list[dict[str, object]],
+    campaigns: list[dict[str, object]],
+    questions: list[dict[str, object]],
+    explicit_cache: bool,
+    prompt_cache_key: bool,
+) -> dict[str, int | float]:
+    """Run the provider that matches the model name."""
+    if model_name.startswith("gpt"):
+        from simulator.inference.openai.run_simulation import run_simulation_with_openai
+
+        return await run_simulation_with_openai(
+            simulation_id,
+            model_name,
+            personas,
+            campaigns,
+            questions,
+            explicit_cache,
+            prompt_cache_key,
+        )
+
+    from simulator.inference.typesafe.run_simulation import run_simulation_with_typesafe
+
+    metrics = await run_simulation_with_typesafe(
+        simulation_id,
+        model_name,
+        personas,
+        campaigns,
+        questions,
+    )
+    return {
+        "total_successes": metrics.successes,
+        "total_failures": metrics.failures,
+        "total_input_tokens": metrics.input_tokens,
+        "total_output_tokens": metrics.output_tokens,
+        "total_cached_reads": 0,
+        "total_cached_writes": 0,
+        "total_time_seconds": metrics.total_time_seconds,
+    }
+
+
+def run_model(
+    personas: list[dict[str, object]],
+    questions: list[dict[str, object]],
+    model_name: str,
+    *,
+    explicit_cache: bool = True,
+    prompt_cache_key: bool = True,
+) -> tuple[int, dict[str, int | float], dict[int, dict[str, object]]]:
+    """Ask the async provider and return the simulation id, totals, and eval questions."""
+    runner_personas, campaigns, runner_questions, questions_by_id = (
+        prepare_model_inputs(personas, questions)
+    )
+    simulation_id = _ensure_simulation_rows(model_name, campaigns, runner_questions)
+    metrics = asyncio.run(
+        _run_model(
+            simulation_id,
+            model_name,
+            runner_personas,
+            campaigns,
+            runner_questions,
+            explicit_cache,
+            prompt_cache_key,
+        )
+    )
+    return simulation_id, metrics, questions_by_id
+
+
 def run_eval(
     personas: pd.DataFrame,
     questions: list[dict[str, object]],
@@ -209,107 +437,61 @@ def run_eval(
         for row in labels.itertuples(index=False)
     }
 
+    print(f"Model: {model_name}", flush=True)
+    print(f"Experiment: {table_name}", flush=True)
+    persona_inputs = [
+        {"id": row["persona_id"], "persona": row[persona_column]}
+        for _, row in personas.iterrows()
+    ]
+    simulation_id, metrics, questions_by_id = run_model(
+        persona_inputs,
+        questions,
+        model_name,
+    )
+    stored_answers = _load_stored_answers(simulation_id)
+
     results: list[dict[str, object]] = []
     predictions: list[dict[str, object]] = []
     accuracies: list[float] = []
-
-    print(f"Model: {model_name}", flush=True)
-    print(f"Experiment: {table_name}", flush=True)
-    pairs = [
-        (persona, question)
-        for _, persona in personas.iterrows()
-        for question in questions
-    ]
-
-    # prepared: [(persona_id, item_id, question, state, instructions), ...]
-    prepared: list[
-        tuple[str, str, dict[str, object], dict[str, str], list[dict[str, object]]]
-    ] = []
-    for persona, question in pairs:
-        persona_id = str(persona["persona_id"])
-        item_id = str(question["item_id"])
-        state = create_state(str(persona[persona_column]), str(question["campaign"]))
-        instructions = create_instructions(
-            0,
-            [
-                {
-                    "id": 0,
-                    "question_name": item_id,
-                    "question_type": question["question_type"],
-                    "instructions": question["instructions"],
-                    "criteria": question["criteria"],
-                }
-            ],
-        )
-        prepared.append((persona_id, item_id, question, state, instructions))
-
-    if model_name.startswith("gpt"):
-        responses = run_openai_inference(
-            model_name,
-            [(instructions, state) for _, _, _, state, instructions in prepared],
-        )
-    else:
-        # One queued job is one persona. The worker asks that persona's questions.
-        indexes_by_persona: dict[str, list[int]] = {}
-        for index, (persona_id, _, _, _, _) in enumerate(prepared):
-            indexes_by_persona.setdefault(persona_id, []).append(index)
-        responses: list[object] = [None] * len(prepared)
-
-        def answer_persona(indexes: list[int]) -> None:
-            for index in indexes:
-                _, _, _, state, instructions = prepared[index]
-                responses[index] = run_inference(model_name, instructions, state)
-
-        run_jev_calls(
-            [
-                lambda indexes=indexes: answer_persona(indexes)
-                for indexes in indexes_by_persona.values()
-            ]
-        )
-
-    for (persona_id, item_id, question, _state, _instructions), response in zip(
-        prepared, responses, strict=True
-    ):
-        answer = response.answers[item_id]
-
-        # Process the prediction and its accuracy.
-        options = [str(option) for option in question["criteria"]]
-        question_type = str(question["question_type"])
-        predicted, reason = parse_model_response(model_name, answer)
-        if model_name.startswith("gpt"):
-            probabilities = None
-            accuracy_type = "choice"
-        else:
-            probabilities = json.dumps(
-                {str(level): value for level, value in answer.probabilities.items()}
+    for persona in persona_inputs:
+        persona_id = str(persona["id"])
+        for question_id, question in questions_by_id.items():
+            response_json = stored_answers.get((persona_id, question_id))
+            if response_json is None:
+                continue
+            item_id = str(question["item_id"])
+            question_type = str(question["question_type"])
+            predicted, reason, probabilities = _read_prediction(
+                model_name,
+                question_type,
+                response_json,
             )
-            accuracy_type = question_type
+            accuracy_type = "choice" if model_name.startswith("gpt") else question_type
+            row_accuracy = calculate_accuracy(
+                predicted,
+                label_by_item.get((persona_id, item_id)),
+                _answer_options(question.get("criteria")),
+                accuracy_type,
+            )
+            if row_accuracy is not None:
+                accuracies.append(row_accuracy)
+            predictions.append(
+                {
+                    "persona_id": persona_id,
+                    "item_id": item_id,
+                    "predicted": predicted,
+                    "reason": reason,
+                    "probabilities": probabilities,
+                }
+            )
+            results.append(
+                {
+                    "persona_id": persona_id,
+                    "item_id": item_id,
+                    "response": json.loads(response_json),
+                }
+            )
 
-        # Calculate accuracy
-        row_accuracy = calculate_accuracy(
-            predicted,
-            label_by_item.get((persona_id, item_id)),
-            options,
-            accuracy_type,
-        )
-        if row_accuracy is not None:
-            accuracies.append(row_accuracy)
-
-        # Store the prediction
-        predictions.append(
-            {
-                "persona_id": persona_id,
-                "item_id": item_id,
-                "predicted": predicted,
-                "reason": reason,
-                "probabilities": probabilities,
-            }
-        )
-        results.append(
-            {"persona_id": persona_id, "item_id": item_id, "response": response}
-        )
-
-    # Store the results
     frame = pd.DataFrame(
         predictions,
         columns=["persona_id", "item_id", "predicted", "reason", "probabilities"],
@@ -319,10 +501,8 @@ def run_eval(
     )
 
     accuracy = sum(accuracies) / len(accuracies) if accuracies else None
-    eval_path = setting_path("SIMULATION_DB")
-    eval_path.parent.mkdir(parents=True, exist_ok=True)
-    with connect_sqlite(eval_path) as conn:
-        # Create the eval tables, and add accuracy when an older eval_runs lacks it.
+    SIMULATION_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with connect_sqlite(SIMULATION_DB_PATH) as conn:
         conn.executescript(EVAL_TABLES.read_text())
         columns = [row[1] for row in conn.execute("PRAGMA table_info(eval_runs)")]
         if "accuracy" not in columns:
@@ -334,10 +514,19 @@ def run_eval(
         conn.execute(
             """
             INSERT INTO eval_runs (
-                eval_id, name, model_name, persona_limit, status, accuracy
-            ) VALUES (?, ?, ?, ?, 'success', ?)
+                eval_id, name, model_name, persona_limit, status,
+                input_tokens, output_tokens, accuracy
+            ) VALUES (?, ?, ?, ?, 'success', ?, ?, ?)
             """,
-            (eval_id, table_name, model_name, len(personas), accuracy),
+            (
+                eval_id,
+                table_name,
+                model_name,
+                len(personas),
+                metrics["total_input_tokens"],
+                metrics["total_output_tokens"],
+                accuracy,
+            ),
         )
 
     if accuracy is not None:

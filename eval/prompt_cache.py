@@ -5,13 +5,9 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from tqdm import tqdm
-
 from config import setting, setting_path
-from eval.runs import collect_personas
 from database.utils import connect_sqlite
-from simulator.inference import _ChatgptResponse, run_openai_inference
-from simulator.model_inputs import create_instructions, create_state
+from eval.runs import collect_personas, run_model
 
 N_PERSONAS = 20
 N_QUESTIONS = 30
@@ -156,8 +152,8 @@ def report_cache(
         name for name in column_names if name not in {"persona_id", "persona_summary"}
     ]
 
-    # Get the persona texts and attribute rows.
-    persona_texts, _attribute_rows = collect_personas(
+    # Get the personas.
+    loaded_personas = collect_personas(
         persona_db,
         "personas",
         [],
@@ -170,61 +166,17 @@ def report_cache(
     )
     # Loaded scenarios. There are no wave 4 labels to filter on.
     questions = collect_demo_questions(questions_db, n_questions)
-
-    # Ask each persona each question in one batch.
-    cached_reads = 0
-    cached_writes = 0
-    input_tokens = 0
-    calls = [
-        (persona_id, persona, question)
-        for persona_id, persona in persona_texts.items()
-        for question in questions
-    ]
-    jobs: list[
-        tuple[list[dict[str, object]], dict[str, str]]
-    ] = []  # [(instructions, state), ...]
-    cache_keys: list[str | None] | None = [] if with_key else None
-    for persona_id, persona, question in tqdm(calls, desc=label):
-        state = create_state(
-            str(persona),
-            str(question["campaign"]),
-            str(question["campaign_id"]),
-        )
-        instructions = create_instructions(
-            int(str(question["campaign_id"])),
-            [
-                {
-                    "id": 0,
-                    "question_name": str(question["item_id"]),
-                    "question_type": question["question_type"],
-                    "instructions": question["instructions"],
-                    "criteria": question["criteria"],
-                }
-            ],
-        )
-        jobs.append((instructions, state))
-        if cache_keys is not None:
-            cache_keys.append(f"PR_{persona_id}_CMP_{state['campaign_id']}")
-    responses = run_openai_inference(
+    _simulation_id, metrics, _questions_by_id = run_model(
+        loaded_personas,
+        questions,
         model_name,
-        jobs,
         explicit_cache=explicit_cache,
-        prompt_cache_keys=cache_keys,
+        prompt_cache_key=with_key,
     )
-    # Every response carries the same batch totals, so count them once.
-    elapsed_time = None
-    if responses:
-        elapsed_time = responses[0].elapsed
-        if responses[0].usage.input_tokens is not None:
-            input_tokens = responses[0].usage.input_tokens
-    for response in responses:
-        if not isinstance(response, _ChatgptResponse):
-            raise TypeError("Prompt cache measurement requires a ChatGPT response")
-        for reads, writes in zip(response.cached_reads, response.cached_writes):
-            if reads is not None:
-                cached_reads += reads
-            if writes is not None:
-                cached_writes += writes
+    elapsed_time = float(metrics["total_time_seconds"])
+    input_tokens = int(metrics["total_input_tokens"])
+    cached_reads = int(metrics["total_cached_reads"])
+    cached_writes = int(metrics["total_cached_writes"])
 
     cost = input_cost(input_tokens, cached_reads, cached_writes)
     if previous is None:
@@ -322,13 +274,13 @@ def main() -> None:
     parser.add_argument(
         "--persona-db",
         type=Path,
-        default=setting_path("PERSONA_DB"),
+        default=setting_path("PERSONA_DB_PATH"),
         help="Persona database",
     )
     parser.add_argument(
         "--questions-db",
         type=Path,
-        default=setting_path("QUESTIONS_DB"),
+        default=setting_path("QUESTIONS_DB_PATH"),
         help="Scenario database from scripts/load_questions.py",
     )
     parser.add_argument(

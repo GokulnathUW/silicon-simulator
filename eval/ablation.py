@@ -1,22 +1,24 @@
 """Build the persona text variantss used in the ablation."""
 
 import argparse
+import time
 from collections.abc import Callable
 from pathlib import Path
 
 import pandas as pd
 
 from config import setting, setting_path
+from database.utils import connect_sqlite
 from eval.runs import (
     MAX_SUB_ITEMS,
     SAMPLE_SEED,
     collect_personas,
     collect_questions,
     load_labels,
+    persona_frame,
     run_eval,
     sample_questions,
 )
-from database.utils import connect_sqlite
 
 INTRO = "The following is a description of a person.\n\n"
 DEMOGRAPHIC_HEADING = "The person's demographics are the following"
@@ -97,10 +99,12 @@ def run_ablation(
             str(row[1])
             for row in conn.execute('PRAGMA table_info("personas")').fetchall()
         ]
-    other_columns = [name for name in column_names if name not in {"persona_id", "persona_summary"}]
+    other_columns = [
+        name for name in column_names if name not in {"persona_id", "persona_summary"}
+    ]
 
-    # Get the persona texts and attribute rows.
-    persona_texts, attribute_rows = collect_personas(
+    # Get the personas.
+    loaded_personas = collect_personas(
         persona_db,
         "personas",
         [],
@@ -111,7 +115,7 @@ def run_ablation(
         },
         max_personas,
     )
-    persona_ids = [str(persona_id) for persona_id in persona_texts]
+    persona_ids = [str(persona["id"]) for persona in loaded_personas]
 
     # Get the questions and labels.
     questions = collect_questions(persona_db)
@@ -120,7 +124,8 @@ def run_ablation(
 
     # Sample items with max 2 per question
     questions = [
-        question for question in questions
+        question
+        for question in questions
         if persona_ids
         and all(
             (persona_id, str(question["item_id"])) in answered
@@ -159,17 +164,12 @@ def run_ablation(
         if style not in FORMATTERS:
             raise ValueError(f"Unknown persona style {style!r}")
         formatter = FORMATTERS[style]
-        personas = pd.DataFrame(list(attribute_rows.values()))
-
-        # Add the persona summary back to personas.
-        summaries = {
-            str(persona_id): str(summary) for persona_id, summary in persona_texts.items()
-        }
-        personas["persona_id"] = personas["persona_id"].astype(str)
-        personas["persona_summary"] = personas["persona_id"].map(summaries)
+        # Apply this style to each persona summary.
+        personas = persona_frame(loaded_personas)
         personas["persona"] = personas["persona_summary"].map(formatter)
 
-        # Run the eval.
+        # Finish this style before the next one starts.
+        started = time.perf_counter()
         run_eval(
             personas,
             questions,
@@ -177,6 +177,11 @@ def run_ablation(
             "persona",
             model_name,
             label_frame,
+        )
+        elapsed_time = time.perf_counter() - started
+        print(
+            f"eval_{model_name}_ablation_{style}: elapsed_time {elapsed_time}",
+            flush=True,
         )
 
 
@@ -186,7 +191,7 @@ def main() -> None:
     parser.add_argument(
         "--persona-db",
         type=Path,
-        default=setting_path("PERSONA_DB"),
+        default=setting_path("PERSONA_DB_PATH"),
         help="Persona database",
     )
     parser.add_argument(

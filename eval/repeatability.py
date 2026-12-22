@@ -6,16 +6,17 @@ from pathlib import Path
 import pandas as pd
 
 from config import setting, setting_path
+from database.utils import connect_sqlite
 from eval.runs import (
     MAX_SUB_ITEMS,
     SAMPLE_SEED,
     collect_personas,
     collect_questions,
     load_labels,
+    persona_frame,
     run_eval,
     sample_questions,
 )
-from database.utils import connect_sqlite
 
 REPEATS = 5
 
@@ -39,8 +40,8 @@ def run_repeatability(
         name for name in column_names if name not in {"persona_id", "persona_summary"}
     ]
 
-    # Get the persona texts and attribute rows.
-    persona_texts, attribute_rows = collect_personas(
+    # Get the personas.
+    loaded_personas = collect_personas(
         persona_db,
         "personas",
         [],
@@ -51,7 +52,7 @@ def run_repeatability(
         },
         max_personas,
     )
-    persona_ids = [str(persona_id) for persona_id in persona_texts]
+    persona_ids = [str(persona["id"]) for persona in loaded_personas]
 
     # Get the questions and labels.
     questions = collect_questions(persona_db)
@@ -96,12 +97,7 @@ def run_repeatability(
     )
 
     # The persona text is the full summary on every repeat.
-    personas = pd.DataFrame(list(attribute_rows.values()))
-    summaries = {
-        str(persona_id): str(summary) for persona_id, summary in persona_texts.items()
-    }
-    personas["persona_id"] = personas["persona_id"].astype(str)
-    personas["persona_summary"] = personas["persona_id"].map(summaries)
+    personas = persona_frame(loaded_personas)
     personas["persona"] = personas["persona_summary"]
 
     for repeat in range(1, repeats + 1):
@@ -121,7 +117,7 @@ def main() -> None:
     parser.add_argument(
         "--persona-db",
         type=Path,
-        default=setting_path("PERSONA_DB"),
+        default=setting_path("PERSONA_DB_PATH"),
         help="Persona database",
     )
     parser.add_argument(

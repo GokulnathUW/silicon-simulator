@@ -69,9 +69,12 @@ async def run_simulation_with_openai(
     personas: Sequence[Mapping[str, object]],
     campaigns: Sequence[Mapping[str, object]],
     questions: Sequence[Mapping[str, object]],
+    explicit_cache: bool = True,
+    prompt_cache_key: bool = True,
 ) -> dict[str, int | float]:
     """Build each batch, submit it, and retry failures. Store successes as they finish and failures at the end.
 
+    explicit_cache uses cache breakpoints. prompt_cache_key adds a persona-campaign key.
     Returns total successes, failures, input tokens, output tokens, cached reads, cached writes, and total time in seconds.
     """
     # Imported here so this module can load before the package finishes defining the client.
@@ -79,7 +82,14 @@ async def run_simulation_with_openai(
 
     started = time.perf_counter()
     client = get_openai_client()
-    payloads = iter_batch_payloads(model_name, personas, campaigns, questions)
+    payloads = iter_batch_payloads(
+        model_name,
+        personas,
+        campaigns,
+        questions,
+        explicit_cache,
+        prompt_cache_key,
+    )
 
     pending: list[PendingBatch] = []
     failed: list[FailedResult] = []

@@ -27,7 +27,18 @@ _MAX_RETRIES = int(setting("OPENAI_MAX_RETRIES"))
 
 # OpenAI allows 2,000 batch submissions per hour.
 _MAX_BATCHES_PER_HOUR = int(setting("OPENAI_MAX_BATCHES_PER_HOUR"))
-_batch_submit_limiter = AsyncLimiter(_MAX_BATCHES_PER_HOUR, 60 * 60)
+_batch_submit_limiter: AsyncLimiter | None = None
+_batch_submit_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _submit_limiter() -> AsyncLimiter:
+    """Return the hourly batch limiter for the running event loop."""
+    global _batch_submit_limiter, _batch_submit_loop
+    loop = asyncio.get_running_loop()
+    if _batch_submit_limiter is None or _batch_submit_loop is not loop:
+        _batch_submit_limiter = AsyncLimiter(_MAX_BATCHES_PER_HOUR, 60 * 60)
+        _batch_submit_loop = loop
+    return _batch_submit_limiter
 
 # HTTP statuses worth retrying. Connection failures have no status code.
 _TRANSIENT_STATUSES = {408, 409, 429, 500, 502, 503, 504}
@@ -141,7 +152,7 @@ async def upload_batch_file(client: AsyncClient, payload: bytes) -> str:
 async def create_batch(client: AsyncClient, input_file_id: str) -> str:
     """Create a batch for an uploaded file and return its id."""
     # Wait until this submission fits in the hourly batch limit.
-    async with _batch_submit_limiter:
+    async with _submit_limiter():
         batch = await client.batches.create(
             input_file_id=input_file_id,
             endpoint="/v1/responses",

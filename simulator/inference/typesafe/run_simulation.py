@@ -18,10 +18,23 @@ from simulator.result_writer import persist_failed_results, persist_persona_resu
 _MAX_REQUESTS_PER_SECOND = int(setting("TYPESAFE_MAX_REQUESTS_PER_SECOND"))
 _RETRY_FACTOR = float(setting("TYPESAFE_RETRY_FACTOR"))
 
-_request_limiter = AsyncLimiter(_MAX_REQUESTS_PER_SECOND * _RETRY_FACTOR, 1)
-_MAX_QUEUE_LENGTH = _MAX_REQUESTS_PER_SECOND * int(setting("RATIO_QUEUE_LENGTH"))
+_request_limiter: AsyncLimiter | None = None
+_request_limiter_loop: asyncio.AbstractEventLoop | None = None
+_MAX_QUEUE_LENGTH = _MAX_REQUESTS_PER_SECOND * int(
+    setting("TYPESAFE_RATIO_QUEUE_LENGTH")
+)
 
 _POLL_SECONDS = int(setting("TYPESAFE_POLL_SECONDS"))
+
+
+def _submit_limiter() -> AsyncLimiter:
+    """Return the request limiter for the running event loop."""
+    global _request_limiter, _request_limiter_loop
+    loop = asyncio.get_running_loop()
+    if _request_limiter is None or _request_limiter_loop is not loop:
+        _request_limiter = AsyncLimiter(_MAX_REQUESTS_PER_SECOND * _RETRY_FACTOR, 1)
+        _request_limiter_loop = loop
+    return _request_limiter
 
 
 @dataclass
@@ -132,7 +145,7 @@ async def run_simulation_with_typesafe(
 
     # Submit requests when allowed by the API rate limit.
     async def submit_when_allowed(request: _Request) -> PendingRequest:
-        async with _request_limiter:
+        async with _submit_limiter():
             return await _submit_request(client, model_name, request)
 
     # Limit in-flight requests
@@ -152,7 +165,7 @@ async def run_simulation_with_typesafe(
             # Build the next request while this one is submitted.
             request = await asyncio.to_thread(next, requests, None)
             await submitted_requests.put(await submit_task)
-        await submitted_requests.put(None) # Sentinel to signal the end of submissions
+        await submitted_requests.put(None)  # Sentinel to signal the end of submissions
 
     # Worker thread: poll submitted requests and store each success or failure.
     async def collect_results() -> Metrics:

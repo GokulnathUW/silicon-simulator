@@ -100,7 +100,7 @@ def load_questions(db_path: Path) -> None:
 
 def main() -> None:
     """Load the scenarios into the questions database, or into a path you pass."""
-    questions_db = setting_path("QUESTIONS_DB")
+    questions_db = setting_path("QUESTIONS_DB_PATH")
     parser = argparse.ArgumentParser(
         description="Load scenarios into a SQLite database."
     )
