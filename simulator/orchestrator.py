@@ -124,7 +124,7 @@ async def run_simulation(simulation_id: int) -> None:
 
 # Updates simulation status
 def mark_simulation_running(simulation_id: int) -> None:
-    execute_query(SIMULATION_DB_PATH, "UPDATE simulations SET status = 'running', started_at = datetime('now') WHERE id = ?", (simulation_id))
+    execute_query(SIMULATION_DB_PATH, "UPDATE simulations SET status = 'running', started_at = datetime('now') WHERE id = ?", (simulation_id,))
 
 def mark_simulation_succeeded(simulation_id: int, model_name: str, metrics: dict[str, int]) -> None:
     params = {
