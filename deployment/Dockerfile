@@ -6,8 +6,12 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 WORKDIR /app
 
 # Install dependencies before copying the application so this layer stays cached.
+# Python 3.15 has no wheel for some packages, so the image needs a C compiler.
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential \
+    && rm -rf /var/lib/apt/lists/* \
+    && uv sync --frozen --no-dev
 
 COPY config.py ./
 COPY api ./api
