@@ -3,10 +3,8 @@
 import sqlite3
 from pathlib import Path
 
-import pandas as pd
 
 from database.utils import check_if_table_exists, fetch_all
-from prompts.system_prompt import SYSTEM_PROMPT
 
 
 def _check_limit(limit: int | None) -> None:
