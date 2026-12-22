@@ -14,7 +14,7 @@ from ingest_personas.load_questions import load_questions
 
 CATALOG_FOLDER = "question_catalog_and_human_response_csv"
 
-PERSONAS_SCHEMA_PATH = Path(__file__).resolve().parents[2] / "sql" / "personas.sql"
+PERSONAS_SCHEMA_PATH = Path(__file__).resolve().parents[1] / "database" / "queries" / "personas.sql"
 
 
 def create_database(download_dir: str | Path, db_path: str | Path) -> None:

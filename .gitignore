@@ -1,4 +1,5 @@
 .env
+cloudrun-env.yaml
 .venv/
 .DS_Store
 .vscode/

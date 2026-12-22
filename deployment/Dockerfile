@@ -18,8 +18,13 @@ COPY api ./api
 COPY simulator ./simulator
 COPY database ./database
 COPY prompts ./prompts
+COPY ingest_personas ./ingest_personas
+COPY scripts ./scripts
+COPY deployment/entrypoint.sh /entrypoint.sh
 
-RUN mkdir -p /app/data
+RUN mkdir -p /app/data \
+    && chmod +x /entrypoint.sh \
+    && chmod -R a+rwX /app/data
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONPATH="/app" \
@@ -27,4 +32,5 @@ ENV PATH="/app/.venv/bin:$PATH" \
 
 EXPOSE 8080
 
+ENTRYPOINT ["/entrypoint.sh"]
 CMD ["sh", "-c", "uvicorn api.main:app --host 0.0.0.0 --port ${PORT:-8080}"]
