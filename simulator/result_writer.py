@@ -83,29 +83,19 @@ async def persist_failed_results(
     )
 
 
-# Yes contributes its full weight. No contributes none. A noul probability contributes that share.
-_NOUL_RATIOS = """
+# Yes counts as 100. No counts as 0. A noul probability is that share of yes.
+_NOUL_YES_PERCENTS = """
 SELECT
     r.campaign_id,
     r.question_id,
-    SUM(
+    AVG(
         CASE
-            WHEN LOWER(TRIM(json_extract(r.response_json, '$.response'))) IN ('yes', 'true') THEN 1.0
+            WHEN LOWER(TRIM(json_extract(r.response_json, '$.response'))) IN ('yes', 'true') THEN 100.0
             WHEN LOWER(TRIM(json_extract(r.response_json, '$.response'))) IN ('no', 'false') THEN 0.0
             WHEN json_type(r.response_json, '$.response.noul') IN ('integer', 'real')
-                THEN json_extract(r.response_json, '$.response.noul')
+                THEN json_extract(r.response_json, '$.response.noul') * 100.0
         END
-    ) * 1.0 / NULLIF(
-        SUM(
-            CASE
-                WHEN LOWER(TRIM(json_extract(r.response_json, '$.response'))) IN ('yes', 'true') THEN 0.0
-                WHEN LOWER(TRIM(json_extract(r.response_json, '$.response'))) IN ('no', 'false') THEN 1.0
-                WHEN json_type(r.response_json, '$.response.noul') IN ('integer', 'real')
-                    THEN 1.0 - json_extract(r.response_json, '$.response.noul')
-            END
-        ),
-        0
-    ) AS yes_to_no
+    ) AS yes_percent
 FROM simulation_persona_results AS r
 JOIN questions AS q ON q.id = r.question_id
 WHERE r.simulation_id = ?
@@ -192,18 +182,18 @@ def aggregate_final_results(simulation_id: int) -> None:
     # simulation_id, campaign_id, question_id, response_json
     rows: list[tuple[int, int, int, str]] = []
 
-    # Noul is stored as the yes-to-no ratio. The GET route reads it with float().
-    for campaign_id, question_id, yes_to_no in fetch_all(
-        SIMULATION_DB_PATH, _NOUL_RATIOS, (simulation_id,)
+    # Noul is stored as the percent who said yes. The GET route reads it with float().
+    for campaign_id, question_id, yes_percent in fetch_all(
+        SIMULATION_DB_PATH, _NOUL_YES_PERCENTS, (simulation_id,)
     ):
-        if yes_to_no is None:
+        if yes_percent is None:
             continue
         rows.append(
             (
                 simulation_id,
                 int(campaign_id),
                 int(question_id),
-                json.dumps(float(yes_to_no)),
+                json.dumps(float(yes_percent)),
             )
         )
 

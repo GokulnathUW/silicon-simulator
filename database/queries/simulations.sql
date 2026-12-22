@@ -18,14 +18,6 @@ CREATE TABLE IF NOT EXISTS questions (
     is_saved INTEGER NOT NULL DEFAULT 0 CHECK (is_saved IN (0, 1))
 );
 
-CREATE TABLE IF NOT EXISTS campaign_questions (
-    campaign_id INTEGER NOT NULL,
-    question_id INTEGER NOT NULL,
-    PRIMARY KEY (campaign_id, question_id),
-    FOREIGN KEY (campaign_id) REFERENCES campaigns (id),
-    FOREIGN KEY (question_id) REFERENCES questions (id)
-);
-
 CREATE TABLE IF NOT EXISTS simulations (
     id INTEGER PRIMARY KEY,
     name TEXT,
@@ -106,7 +98,9 @@ CREATE TABLE IF NOT EXISTS simulation_complete_results (
 CREATE TABLE IF NOT EXISTS simulation_campaigns (
     simulation_id INTEGER NOT NULL,
     campaign_id INTEGER NOT NULL,
-    PRIMARY KEY (simulation_id, campaign_id),
+    question_id INTEGER NOT NULL,
+    PRIMARY KEY (simulation_id, campaign_id, question_id),
     FOREIGN KEY (simulation_id) REFERENCES simulations (id),
-    FOREIGN KEY (campaign_id) REFERENCES campaigns (id)
+    FOREIGN KEY (campaign_id) REFERENCES campaigns (id),
+    FOREIGN KEY (question_id) REFERENCES questions (id)
 );

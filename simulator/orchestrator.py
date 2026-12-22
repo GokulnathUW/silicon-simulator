@@ -112,7 +112,11 @@ async def run_simulation(simulation_id: int) -> None:
         execute_query(SIMULATION_DB_PATH, persona_snapshot_query, persona_snapshots, many=True)
 
         # 12. Mark simulation as succeeded
-        mark_simulation_succeeded(simulation_id, model_name, metrics)
+        mark_simulation_succeeded(
+            simulation_id,
+            provider_name,
+            simulation_metrics(provider_name, metrics),
+        )
 
         pass
 
@@ -126,25 +130,50 @@ async def run_simulation(simulation_id: int) -> None:
 def mark_simulation_running(simulation_id: int) -> None:
     execute_query(SIMULATION_DB_PATH, "UPDATE simulations SET status = 'running', started_at = datetime('now') WHERE id = ?", (simulation_id,))
 
-def mark_simulation_succeeded(simulation_id: int, model_name: str, metrics: dict[str, int]) -> None:
-    params = {
-        "success_rate": metrics["success_rate"],
-        "input_tokens": metrics["input_tokens"],
-        "output_tokens": metrics["output_tokens"],
-        "total_time_seconds": metrics["total_time_seconds"],
-        "cache": None
+def simulation_metrics(provider_name: str, metrics: object) -> dict[str, float | int]:
+    """Normalize TypeSafe and OpenAI run stats into the columns stored on simulations."""
+    if provider_name.lower() == "openai":
+        successes = int(metrics["total_successes"])
+        failures = int(metrics["total_failures"])
+        input_tokens = int(metrics["total_input_tokens"])
+        output_tokens = int(metrics["total_output_tokens"])
+        cached_reads = int(metrics.get("total_cached_reads") or 0)
+        cached_writes = int(metrics.get("total_cached_writes") or 0)
+        total_time_seconds = float(metrics["total_time_seconds"])
+    else:
+        successes = int(metrics.successes)
+        failures = int(metrics.failures)
+        input_tokens = int(metrics.input_tokens)
+        output_tokens = int(metrics.output_tokens)
+        cached_reads = 0
+        cached_writes = 0
+        total_time_seconds = float(metrics.total_time_seconds)
+
+    total = successes + failures
+    return {
+        "success_rate": (successes / total) if total else 0.0,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_time_seconds": total_time_seconds,
+        "cached_reads": cached_reads,
+        "cached_writes": cached_writes,
     }
-    if model_name.lower() == "openai":
-        cache_hit_rate = metrics.get("cached_reads") / metrics.get("input_tokens")
-        cache_reuse_rate = metrics.get("cached_reads") / metrics.get("cached_writes")
-        params["cache"] = json.dumps({
-            "hit_rate": cache_hit_rate,
-            "reuse_rate": cache_reuse_rate
+
+
+def mark_simulation_succeeded(simulation_id: int, provider_name: str, metrics: dict[str, float | int]) -> None:
+    cache = "none"
+    if provider_name.lower() == "openai":
+        input_tokens = metrics["input_tokens"]
+        cached_reads = metrics["cached_reads"]
+        cached_writes = metrics["cached_writes"]
+        cache = json.dumps({
+            "hit_rate": (cached_reads / input_tokens) if input_tokens else 0.0,
+            "reuse_rate": (cached_reads / cached_writes) if cached_writes else 0.0,
         })
-                
+
     update_query = """
     UPDATE simulations 
-    SET status = 'succeeded', 
+    SET status = 'success', 
     completed_at = datetime('now'), 
     success_rate = ?,
     input_tokens = ?, 
@@ -156,7 +185,7 @@ def mark_simulation_succeeded(simulation_id: int, model_name: str, metrics: dict
 
     execute_query(
         SIMULATION_DB_PATH, update_query,
-        (params["success_rate"], params["input_tokens"], params["output_tokens"], params["cache"], params["total_time_seconds"], simulation_id),
+        (metrics["success_rate"], metrics["input_tokens"], metrics["output_tokens"], cache, metrics["total_time_seconds"], simulation_id),
         )
 
 def mark_simulation_failed(simulation_id: int, error_message: str) -> None:

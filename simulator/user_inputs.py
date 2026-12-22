@@ -121,10 +121,9 @@ def fetch_questions(
     """Return the questions for a campaign."""
     
     sql = """
-    SELECT q.id, q.name, q.description, q.type, q.options, cq.campaign_id
+    SELECT q.id, q.name, q.description, q.type, q.options, sc.campaign_id
     FROM questions q
-    INNER JOIN campaign_questions cq ON q.id = cq.question_id
-    INNER JOIN simulation_campaigns sc ON cq.campaign_id = sc.campaign_id
+    INNER JOIN simulation_campaigns sc ON q.id = sc.question_id
     WHERE sc.simulation_id = ?
     """
     questions = fetch_all(db_path, sql, (simulation_id,))
@@ -136,7 +135,7 @@ def fetch_campaigns(
 ) -> list[dict[str, object]]:
     """Return the campaigns for a simulation."""
     query = """
-    SELECT c.id, c.name, c.description
+    SELECT DISTINCT c.id, c.name, c.description
     FROM campaigns c
     INNER JOIN simulation_campaigns sc ON c.id = sc.campaign_id
     WHERE sc.simulation_id = ?

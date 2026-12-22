@@ -25,6 +25,38 @@ def test_db_path():
         if "error_message" not in columns:
             conn.execute("ALTER TABLE simulations ADD COLUMN error_message TEXT")
 
+        campaign_link_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(simulation_campaigns)")
+        }
+        if "question_id" not in campaign_link_columns:
+            conn.execute("PRAGMA foreign_keys = OFF")
+            conn.execute("DROP TABLE IF EXISTS simulation_campaigns_new")
+            conn.execute(
+                """
+                CREATE TABLE simulation_campaigns_new (
+                    simulation_id INTEGER NOT NULL,
+                    campaign_id INTEGER NOT NULL,
+                    question_id INTEGER NOT NULL,
+                    PRIMARY KEY (simulation_id, campaign_id, question_id),
+                    FOREIGN KEY (simulation_id) REFERENCES simulations (id),
+                    FOREIGN KEY (campaign_id) REFERENCES campaigns (id),
+                    FOREIGN KEY (question_id) REFERENCES questions (id)
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO simulation_campaigns_new (simulation_id, campaign_id, question_id)
+                SELECT sc.simulation_id, sc.campaign_id, cq.question_id
+                FROM simulation_campaigns AS sc
+                INNER JOIN campaign_questions AS cq ON cq.campaign_id = sc.campaign_id
+                """
+            )
+            conn.execute("DROP TABLE simulation_campaigns")
+            conn.execute("ALTER TABLE simulation_campaigns_new RENAME TO simulation_campaigns")
+            conn.execute("DROP TABLE IF EXISTS campaign_questions")
+            conn.execute("PRAGMA foreign_keys = ON")
+
     yield TEST_DB_PATH
 
 

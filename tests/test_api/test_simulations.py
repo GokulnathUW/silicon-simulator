@@ -10,6 +10,11 @@ def test_create_simulation(client, test_db_path, monkeypatch):
         simulations_route, "SIMULATION_DB_PATH", test_db_path
     )
 
+    async def skip_run(simulation_id: int) -> None:
+        return None
+
+    monkeypatch.setattr(simulations_route, "run_simulation", skip_run)
+
 
 # class Filter(BaseModel):
 #     column: str
@@ -88,29 +93,16 @@ def test_create_simulation(client, test_db_path, monkeypatch):
         assert simulation is not None
         assert simulation["status"] == "queued"
 
-        campaigns = db.execute(
+        campaign_questions = db.execute(
             """
-            SELECT campaign_id
+            SELECT campaign_id, question_id
             FROM simulation_campaigns
             WHERE simulation_id = ?
             """,
             (simulation_id,)
         ).fetchall()
 
-        assert len(campaigns) == 1
-
-        questions = db.execute(
-            """
-            SELECT cq.question_id
-            FROM campaign_questions cq
-            JOIN simulation_campaigns sc
-                ON sc.campaign_id = cq.campaign_id
-            WHERE sc.simulation_id = ?
-            """,
-            (simulation_id,)
-        ).fetchall()
-
-        assert len(questions) == 1
+        assert len(campaign_questions) == 1
 
 
 def test_get_simulation(client, test_db_path, monkeypatch):

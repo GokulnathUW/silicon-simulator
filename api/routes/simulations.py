@@ -135,11 +135,7 @@ def persist_simulation(payload: SimulationPayload):
         with connect_sqlite(SIMULATION_DB_PATH) as db:
             # 0. Create the simulation tables when they are not already there.
             db.executescript(SIMULATION_TABLES_SQL.read_text())
-            columns = {
-                row["name"] for row in db.execute("PRAGMA table_info(simulations)")
-            }
-            if "error_message" not in columns:
-                db.execute("ALTER TABLE simulations ADD COLUMN error_message TEXT")
+
 
             # 1. Insert the simulation into the database
             cursor = db.execute(
@@ -151,7 +147,7 @@ def persist_simulation(payload: SimulationPayload):
             )
             simulation_id = cursor.lastrowid
 
-            # 2. Insert new campaigns and link all campaigns to simulation
+            # 2. Insert new campaigns and their questions, then link each pair to the simulation
             for campaign in payload.campaigns:
                 if campaign.is_new:
                     # Insert new campaign into the database
@@ -168,13 +164,7 @@ def persist_simulation(payload: SimulationPayload):
                         raise HTTPException(status_code=422, detail="An existing campaign must have an ID.")
                     campaign_id = campaign.id
 
-                # Link campaign to simulation
-                cursor = db.execute(
-                    "INSERT INTO simulation_campaigns (simulation_id, campaign_id) VALUES (?, ?)",
-                    (simulation_id, campaign_id)
-                )
-
-                # 3. Insert new questions and link all questions to campaign
+                # 3. Insert new questions and link each campaign question to the simulation
                 for question in campaign.questions:
                     # Insert new question into the database
                     if question.is_new:
@@ -197,10 +187,13 @@ def persist_simulation(payload: SimulationPayload):
                             raise HTTPException(status_code=422, detail="An existing question must have an ID.")
                         question_id = question.id
 
-                    # Link question to campaign
+                    # Link this campaign question to the simulation
                     cursor = db.execute(
-                        "INSERT INTO campaign_questions (campaign_id, question_id) VALUES (?, ?)",
-                        (campaign_id, question_id)
+                        """
+                        INSERT INTO simulation_campaigns (simulation_id, campaign_id, question_id)
+                        VALUES (?, ?, ?)
+                        """,
+                        (simulation_id, campaign_id, question_id)
                     )
     except Exception as e:
         raise e
